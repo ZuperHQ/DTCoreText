@@ -117,7 +117,7 @@ open class HTMLElement: HTMLParserNode {
       }
     }
 
-    let elementClass = cls as! HTMLElement.Type
+    let elementClass = (cls as? HTMLElement.Type) ?? HTMLElement.self
 
     if elementClass == TextAttachmentHTMLElement.self {
       return TextAttachmentHTMLElement(name: name, attributes: attributes, options: options)
@@ -350,7 +350,8 @@ open class HTMLElement: HTMLParserNode {
 
     if _displayStyle == .none || _didOutput { return nil }
 
-    let attributes = attributesForAttributedStringRepresentation() as! [NSAttributedString.Key: Any]
+    let attributes =
+      (attributesForAttributedStringRepresentation() as? [NSAttributedString.Key: Any]) ?? [:]
 
     var tmpString: NSMutableAttributedString
 
@@ -392,7 +393,7 @@ open class HTMLElement: HTMLParserNode {
               from: NSCharacterSet.dt_ignorableWhitespaceCharacterSet)
             {
               let charactersToIgnore = CharacterSet(charactersIn: " \n\t")
-              let mutableNS = ns.mutableCopy() as! NSMutableAttributedString
+              let mutableNS = NSMutableAttributedString(attributedString: ns)
 
               // Strip leading whitespace in place rather than rebuilding the
               // attributed string on every iteration (which is O(N) per char).
@@ -460,8 +461,10 @@ open class HTMLElement: HTMLParserNode {
         let paragraphRange = (tmpString.string as NSString).rangeOfParagraph(
           at: UInt(tmpString.length - 1))
 
-        if let paraStyle = tmpString.attribute(
-          .paragraphStyle, at: paragraphRange.location, effectiveRange: nil) as? NSParagraphStyle
+        // attribute(at:) raises NSRangeException at location >= length
+        if paragraphRange.location < tmpString.length,
+          let paraStyle = tmpString.attribute(
+            .paragraphStyle, at: paragraphRange.location, effectiveRange: nil) as? NSParagraphStyle
         {
           let paragraphStyle = CoreTextParagraphStyle.paragraphStyle(
             withNSParagraphStyle: paraStyle)
@@ -807,7 +810,7 @@ open class HTMLElement: HTMLParserNode {
         self.paragraphStyle.maximumLineHeight = 0
       } else if lineHeight != "inherit" {
         if lineHeight.isNumericOnly {
-          self.paragraphStyle.lineHeightMultiple = CGFloat(Float(lineHeight) ?? 0)
+          self.paragraphStyle.lineHeightMultiple = DTFiniteOr(CGFloat(Float(lineHeight) ?? 0))
         } else {
           let lhValue = (lineHeight as NSString).pixelSizeOfCSSMeasure(
             relativeToCurrentTextSize: _fontDescriptor?.pointSize ?? 12, textScale: _textScale)
@@ -967,7 +970,8 @@ open class HTMLElement: HTMLParserNode {
     let style = DTTextList(styles: _styles ?? [:])
 
     if let startingIndex = self.attributes?["start"], let value = Int(startingIndex) {
-      style.startingItemNumber = value
+      // clamp like browsers do (32-bit) so the item counter (index + start) cannot overflow
+      style.startingItemNumber = min(max(value, Int(Int32.min)), Int(Int32.max))
     }
 
     return style
@@ -1276,8 +1280,8 @@ open class HTMLElement: HTMLParserNode {
 
   private func _updateSizeFromAttributes() {
     _size = CGSize(
-      width: CGFloat(Float(attributeForKey("width") ?? "") ?? 0),
-      height: CGFloat(Float(attributeForKey("height") ?? "") ?? 0)
+      width: DTFiniteOr(CGFloat(Float(attributeForKey("width") ?? "") ?? 0)),
+      height: DTFiniteOr(CGFloat(Float(attributeForKey("height") ?? "") ?? 0))
     )
   }
 

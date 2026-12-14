@@ -95,6 +95,30 @@ public class TextBlock: NSObject, NSCoding, @unchecked Sendable {
   private var borderColors = [DTColor?](repeating: nil, count: 4)
   private var borderStyles = [BorderStyle](repeating: .solid, count: 4)
 
+  // Bounds-checked storage indexes. An @objc enum / CGRectEdge passed from Objective-C can carry
+  // any raw value; an out-of-range one must not trap on the array subscript.
+  private func _dimensionIndex(_ dimension: Dimension) -> Int? {
+    let index = Int(dimension.rawValue)
+    return index < dimensionValues.count ? index : nil
+  }
+
+  private func _layerIndex(_ layer: Layer) -> Int? {
+    let index = layer.rawValue + 1
+    return (index >= 0 && index < layerWidths.count) ? index : nil
+  }
+
+  private func _edgeIndex(_ edge: CGRectEdge) -> Int? {
+    let index = Int(edge.rawValue)
+    return index < borderStyles.count ? index : nil
+  }
+
+  /// `Int(_:)` for hashing that never traps on NaN / infinity / huge values.
+  private static func _hashInt(_ value: CGFloat) -> Int {
+    guard value.isFinite else { return 0 }
+    guard abs(value) < 1e18 else { return value > 0 ? Int.max : Int.min }
+    return Int(value)
+  }
+
   // MARK: - Properties
 
   /// The background color to paint behind the text in the receiver
@@ -134,20 +158,23 @@ public class TextBlock: NSObject, NSCoding, @unchecked Sendable {
   /// Sets a dimension of the block to the given value of the given value type.
   @objc(setValue:type:forDimension:)
   public func setValue(_ val: CGFloat, type: ValueType, for dimension: Dimension) {
-    dimensionValues[Int(dimension.rawValue)] = val
-    dimensionValueTypes[Int(dimension.rawValue)] = type
+    guard let index = _dimensionIndex(dimension) else { return }
+    dimensionValues[index] = val
+    dimensionValueTypes[index] = type
   }
 
   /// The value of the given dimension of the block.
   @objc(valueForDimension:)
   public func value(for dimension: Dimension) -> CGFloat {
-    return dimensionValues[Int(dimension.rawValue)]
+    guard let index = _dimensionIndex(dimension) else { return 0 }
+    return dimensionValues[index]
   }
 
   /// The value type of the given dimension of the block.
   @objc(valueTypeForDimension:)
   public func valueType(for dimension: Dimension) -> ValueType {
-    return dimensionValueTypes[Int(dimension.rawValue)]
+    guard let index = _dimensionIndex(dimension) else { return .absoluteValueType }
+    return dimensionValueTypes[index]
   }
 
   /// Convenience for setting the `.width` dimension.
@@ -171,8 +198,9 @@ public class TextBlock: NSObject, NSCoding, @unchecked Sendable {
   /// Sets the width of the given layer at the given edge.
   @objc(setWidth:type:forLayer:edge:)
   public func setWidth(_ val: CGFloat, type: ValueType, for layer: Layer, edge: CGRectEdge) {
-    layerWidths[layer.rawValue + 1][Int(edge.rawValue)] = val
-    layerWidthTypes[layer.rawValue + 1][Int(edge.rawValue)] = type
+    guard let layerIndex = _layerIndex(layer), let edgeIndex = _edgeIndex(edge) else { return }
+    layerWidths[layerIndex][edgeIndex] = val
+    layerWidthTypes[layerIndex][edgeIndex] = type
   }
 
   /// Sets the width of the given layer at all four edges.
@@ -186,13 +214,17 @@ public class TextBlock: NSObject, NSCoding, @unchecked Sendable {
   /// The width of the given layer at the given edge.
   @objc(widthForLayer:edge:)
   public func width(for layer: Layer, edge: CGRectEdge) -> CGFloat {
-    return layerWidths[layer.rawValue + 1][Int(edge.rawValue)]
+    guard let layerIndex = _layerIndex(layer), let edgeIndex = _edgeIndex(edge) else { return 0 }
+    return layerWidths[layerIndex][edgeIndex]
   }
 
   /// The value type of the given layer width at the given edge.
   @objc(widthValueTypeForLayer:edge:)
   public func widthValueType(for layer: Layer, edge: CGRectEdge) -> ValueType {
-    return layerWidthTypes[layer.rawValue + 1][Int(edge.rawValue)]
+    guard let layerIndex = _layerIndex(layer), let edgeIndex = _edgeIndex(edge) else {
+      return .absoluteValueType
+    }
+    return layerWidthTypes[layerIndex][edgeIndex]
   }
 
   // MARK: - Border Colors
@@ -200,7 +232,8 @@ public class TextBlock: NSObject, NSCoding, @unchecked Sendable {
   /// Sets the border color at the given edge.
   @objc(setBorderColor:forEdge:)
   public func setBorderColor(_ color: DTColor?, for edge: CGRectEdge) {
-    borderColors[Int(edge.rawValue)] = color
+    guard let index = _edgeIndex(edge) else { return }
+    borderColors[index] = color
   }
 
   /// Sets the border color at all four edges.
@@ -214,7 +247,8 @@ public class TextBlock: NSObject, NSCoding, @unchecked Sendable {
   /// The border color at the given edge.
   @objc(borderColorForEdge:)
   public func borderColor(for edge: CGRectEdge) -> DTColor? {
-    return borderColors[Int(edge.rawValue)]
+    guard let index = _edgeIndex(edge) else { return nil }
+    return borderColors[index]
   }
 
   // MARK: - Border Styles (DTCoreText extension)
@@ -222,7 +256,8 @@ public class TextBlock: NSObject, NSCoding, @unchecked Sendable {
   /// Sets the border style at the given edge.
   @objc(setBorderStyle:forEdge:)
   public func setBorderStyle(_ style: BorderStyle, for edge: CGRectEdge) {
-    borderStyles[Int(edge.rawValue)] = style
+    guard let index = _edgeIndex(edge) else { return }
+    borderStyles[index] = style
   }
 
   /// Sets the border style at all four edges.
@@ -236,7 +271,8 @@ public class TextBlock: NSObject, NSCoding, @unchecked Sendable {
   /// The border style at the given edge.
   @objc(borderStyleForEdge:)
   public func borderStyle(for edge: CGRectEdge) -> BorderStyle {
-    return borderStyles[Int(edge.rawValue)]
+    guard let index = _edgeIndex(edge) else { return .solid }
+    return borderStyles[index]
   }
 
   // MARK: - NSCoding
@@ -254,7 +290,7 @@ public class TextBlock: NSObject, NSCoding, @unchecked Sendable {
       for index in 0..<dimensionValues.count {
         dimensionValues[index] = CGFloat(aDecoder.decodeDouble(forKey: "dimension.\(index).value"))
         dimensionValueTypes[index] =
-          ValueType(rawValue: UInt(aDecoder.decodeInteger(forKey: "dimension.\(index).type")))
+          UInt(exactly: aDecoder.decodeInteger(forKey: "dimension.\(index).type")).flatMap { ValueType(rawValue: $0) }
           ?? .absoluteValueType
       }
 
@@ -264,7 +300,7 @@ public class TextBlock: NSObject, NSCoding, @unchecked Sendable {
           layerWidths[layerIndex][edgeIndex] = CGFloat(
             aDecoder.decodeDouble(forKey: "\(keyBase).width"))
           layerWidthTypes[layerIndex][edgeIndex] =
-            ValueType(rawValue: UInt(aDecoder.decodeInteger(forKey: "\(keyBase).type")))
+            UInt(exactly: aDecoder.decodeInteger(forKey: "\(keyBase).type")).flatMap { ValueType(rawValue: $0) }
             ?? .absoluteValueType
         }
       }
@@ -273,12 +309,12 @@ public class TextBlock: NSObject, NSCoding, @unchecked Sendable {
         borderColors[edgeIndex] = aDecoder.decodeObject(forKey: "borderColor.\(edgeIndex)")
           as? DTColor
         borderStyles[edgeIndex] =
-          BorderStyle(rawValue: UInt(aDecoder.decodeInteger(forKey: "borderStyle.\(edgeIndex)")))
+          UInt(exactly: aDecoder.decodeInteger(forKey: "borderStyle.\(edgeIndex)")).flatMap { BorderStyle(rawValue: $0) }
           ?? .solid
       }
 
       verticalAlignment =
-        VerticalAlignment(rawValue: UInt(aDecoder.decodeInteger(forKey: "verticalAlignment")))
+        UInt(exactly: aDecoder.decodeInteger(forKey: "verticalAlignment")).flatMap { VerticalAlignment(rawValue: $0) }
         ?? .topAlignment
     } else {
       // legacy archive that only contains padding and background color
@@ -337,10 +373,10 @@ public class TextBlock: NSObject, NSCoding, @unchecked Sendable {
     let padding = self.padding
     var calcHash = 7
     calcHash = calcHash &* 31 &+ (backgroundColor?.hash ?? 0)
-    calcHash = calcHash &* 31 &+ Int(padding.left)
-    calcHash = calcHash &* 31 &+ Int(padding.top)
-    calcHash = calcHash &* 31 &+ Int(padding.right)
-    calcHash = calcHash &* 31 &+ Int(padding.bottom)
+    calcHash = calcHash &* 31 &+ Self._hashInt(padding.left)
+    calcHash = calcHash &* 31 &+ Self._hashInt(padding.top)
+    calcHash = calcHash &* 31 &+ Self._hashInt(padding.right)
+    calcHash = calcHash &* 31 &+ Self._hashInt(padding.bottom)
     return calcHash
   }
 

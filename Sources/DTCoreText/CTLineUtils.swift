@@ -1,6 +1,33 @@
 import CoreText
 import Foundation
 
+#if canImport(UIKit)
+  import UIKit
+#elseif canImport(AppKit)
+  import AppKit
+#endif
+
+/// The font stored under `kCTFontAttributeName` ("NSFont", the same key as `.font`) as a
+/// `CTFont`, or nil when the value is missing or is not a font.
+///
+/// A `CTFont` is recognised by its type ID. A platform font (`UIFont` / `NSFont`, which the
+/// HTML builder stores) is toll-free bridged to `CTFont` and is passed through as before; any
+/// other value must not reach a CTFont function (a Swift cast to a CoreFoundation type
+/// always succeeds, so `as! CTFont?` never protected against it).
+internal func dtLayoutCTFont(_ value: Any?) -> CTFont? {
+  guard let value else { return nil }
+  let object = value as AnyObject
+  if CFGetTypeID(object) == CTFontGetTypeID() {
+    return unsafeBitCast(object, to: CTFont.self)
+  }
+  #if canImport(UIKit)
+    if object is UIFont { return unsafeBitCast(object, to: CTFont.self) }
+  #elseif canImport(AppKit)
+    if object is NSFont { return unsafeBitCast(object, to: CTFont.self) }
+  #endif
+  return nil
+}
+
 /// Compares two CTLines for glyph equality.
 /// - Parameters:
 ///   - line1: The first CTLine
@@ -11,8 +38,11 @@ public func areLinesEqual(_ line1: CTLine?, _ line2: CTLine?) -> Bool {
     return false
   }
 
-  let glyphRuns1 = CTLineGetGlyphRuns(line1) as! [CTRun]
-  let glyphRuns2 = CTLineGetGlyphRuns(line2) as! [CTRun]
+  guard let glyphRuns1 = CTLineGetGlyphRuns(line1) as? [CTRun],
+    let glyphRuns2 = CTLineGetGlyphRuns(line2) as? [CTRun]
+  else {
+    return false
+  }
 
   guard glyphRuns1.count == glyphRuns2.count else {
     return false

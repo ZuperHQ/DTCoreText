@@ -68,8 +68,9 @@ public func createEmbeddedObjectRunDelegate(_ obj: AnyObject?) -> CTRunDelegate?
 
   var callbacks = CTRunDelegateCallbacks(
     version: kCTRunDelegateCurrentVersion,
-    dealloc: { _ in
-      // no-op
+    dealloc: { context in
+      // balances the retain taken when the delegate was created
+      Unmanaged<AnyObject>.fromOpaque(context).release()
     },
     getAscent: { context in
       let attachment = Unmanaged<AnyObject>.fromOpaque(context).takeUnretainedValue()
@@ -94,6 +95,14 @@ public func createEmbeddedObjectRunDelegate(_ obj: AnyObject?) -> CTRunDelegate?
     }
   )
 
-  let pointer = Unmanaged.passUnretained(obj).toOpaque()
-  return CTRunDelegateCreate(&callbacks, pointer)
+  // The delegate keeps the attachment alive (released in `dealloc`). An unretained
+  // pointer (as in 1.6.28 NSAttributedStringRunDelegates.m:13, :51) dangles when the delegate outlives the
+  // attachment, e.g. in a substring or copy that kept the run delegate attribute, and the
+  // metric callbacks then read a freed object.
+  let pointer = Unmanaged.passRetained(obj).toOpaque()
+  guard let delegate = CTRunDelegateCreate(&callbacks, pointer) else {
+    Unmanaged<AnyObject>.fromOpaque(pointer).release()
+    return nil
+  }
+  return delegate
 }

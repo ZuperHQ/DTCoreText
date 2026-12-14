@@ -81,7 +81,8 @@ extension CoreTextLayoutFrame {
   /// The rectangle for drawing a caret at the given string index.
   @objc(cursorRectAtIndex:)
   public func cursorRect(atIndex index: Int) -> CGRect {
-    guard let line = lineContaining(index: UInt(index)) else {
+    // UInt(negative) traps; a negative index has no line
+    guard index >= 0, let line = lineContaining(index: UInt(index)) else {
       return .zero
     }
 

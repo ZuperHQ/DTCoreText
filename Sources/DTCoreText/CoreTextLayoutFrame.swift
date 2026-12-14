@@ -17,6 +17,47 @@ import os
 /// Global flag for debug frames, protected by an unfair lock for thread safety.
 private let _debugFrames = OSAllocatedUnfairLock(initialState: false)
 
+/// The paragraph style at `index` as a `CTParagraphStyle`, never trapping.
+///
+/// The attribute is normally an `NSParagraphStyle` (what the HTML builder stores), which
+/// CoreText accepts as a `CTParagraphStyle`; a raw `CTParagraphStyle` is checked by type ID.
+/// When there is no paragraph style (or the index is out of bounds, or the value is of another
+/// type) an empty default style is returned. 1.6.28 (DTCoreTextLayoutFrame.m:130, :207, :457)
+/// passed a possibly-NULL style straight to `CTParagraphStyleGetValueForSpecifier`, which then
+/// leaves every value at its default — the empty style gives the same values.
+private func _dtParagraphStyleOrDefault(in string: NSAttributedString, at index: Int)
+  -> CTParagraphStyle
+{
+  if index >= 0, index < string.length,
+    let value = string.attribute(.paragraphStyle, at: index, effectiveRange: nil)
+  {
+    if let nsStyle = value as? NSParagraphStyle {
+      return unsafeBitCast(nsStyle, to: CTParagraphStyle.self)
+    }
+    let cfValue = value as CFTypeRef
+    if CFGetTypeID(cfValue) == CTParagraphStyleGetTypeID() {
+      return unsafeDowncast(cfValue, to: CTParagraphStyle.self)
+    }
+  }
+  return CTParagraphStyleCreate(nil, 0)
+}
+
+/// Upper bounds for table cell geometry. Browsers clamp `colspan` to 1000 and `rowspan`
+/// to 65534; beyond that (or with negative / zero values from the public initializer or
+/// NSCoding) the table grid cannot be built safely and the content is laid out as text.
+private let _dtMaxTableColumns = 1000
+private let _dtMaxTableRows = 65534
+
+/// Whether the cell's row/column geometry can be used to index the table grid.
+private func _dtIsUsableCellGeometry(_ cell: TextTableBlock) -> Bool {
+  return cell.startingColumn >= 0 && cell.columnSpan >= 1
+    && cell.startingColumn < _dtMaxTableColumns
+    && cell.columnSpan <= _dtMaxTableColumns - cell.startingColumn
+    && cell.startingRow >= 0 && cell.rowSpan >= 1
+    && cell.startingRow < _dtMaxTableRows
+    && cell.rowSpan <= _dtMaxTableRows - cell.startingRow
+}
+
 /// Represents a single frame of text, wrapping CTFrame. Provides an array of text lines
 /// that fit in the given rectangle.
 @objc(DTCoreTextLayoutFrame)
@@ -124,9 +165,14 @@ open class CoreTextLayoutFrame: NSObject {
     _requestedStringRange = range
     let stringLength = fragment.length
 
-    if _requestedStringRange.location >= stringLength { return nil }
+    if _requestedStringRange.location >= stringLength || _requestedStringRange.location < 0 {
+      return nil
+    }
 
-    if _requestedStringRange.length == 0 || NSMaxRange(_requestedStringRange) > stringLength {
+    // compared without NSMaxRange: location + a huge length (e.g. NSNotFound) overflows
+    if _requestedStringRange.length <= 0
+      || _requestedStringRange.length > stringLength - _requestedStringRange.location
+    {
       _requestedStringRange.length = stringLength - _requestedStringRange.location
     }
 
@@ -157,10 +203,7 @@ open class CoreTextLayoutFrame: NSObject {
     var lineOrigin = previousLine?.baselineOrigin ?? .zero
     let lineStartIndex = line.stringRange().location
 
-    let lineParagraphStyle =
-      fragment.attribute(.paragraphStyle, at: lineStartIndex, effectiveRange: nil)
-      as! NSParagraphStyle
-    let ctStyle = lineParagraphStyle as CFTypeRef as! CTParagraphStyle
+    let ctStyle = _dtParagraphStyleOrDefault(in: fragment, at: lineStartIndex)
 
     if previousLine == nil {
       if isLineFirst(inParagraph: line) {
@@ -200,11 +243,8 @@ open class CoreTextLayoutFrame: NSObject {
     }
 
     if let previousLine = previousLine, isLineLast(inParagraph: previousLine) {
-      let prevStyle =
-        fragment.attribute(
-          .paragraphStyle, at: previousLine.stringRange().location, effectiveRange: nil)
-        as! NSParagraphStyle
-      let prevCtStyle = prevStyle as CFTypeRef as! CTParagraphStyle
+      let prevCtStyle = _dtParagraphStyleOrDefault(
+        in: fragment, at: previousLine.stringRange().location)
 
       var paraSpacing: CGFloat = 0
       CTParagraphStyleGetValueForSpecifier(
@@ -470,10 +510,7 @@ open class CoreTextLayoutFrame: NSObject {
       var headIndent: CGFloat = 0
       var tailIndent: CGFloat = 0
 
-      let paragraphStyle =
-        fragment.attribute(.paragraphStyle, at: lineRange.location, effectiveRange: nil)
-        as! NSParagraphStyle
-      let ctStyle = paragraphStyle as CFTypeRef as! CTParagraphStyle
+      let ctStyle = _dtParagraphStyleOrDefault(in: fragment, at: lineRange.location)
 
       if isAtBeginOfParagraph {
         CTParagraphStyleGetValueForSpecifier(
@@ -562,9 +599,11 @@ open class CoreTextLayoutFrame: NSObject {
         }
 
         var offset = totalLeftPadding + floatLeftExtra
-        let lineStartStr = (fragment.string as NSString).substring(
-          with: NSRange(location: lineRange.location, length: 1))
-        if lineStartStr != "\t" {
+        let fragmentString = fragment.string as NSString
+        let lineStartsWithTab =
+          lineRange.location >= 0 && lineRange.location < fragmentString.length
+          && fragmentString.character(at: lineRange.location) == 0x09
+        if !lineStartsWithTab {
           offset += headIndent
         }
 
@@ -588,13 +627,17 @@ open class CoreTextLayoutFrame: NSObject {
         var isHyphenatedString = false
 
         if !shouldTruncateLine {
-          let lineString = (fragment.attributedSubstring(from: lineRange).string as NSString)
-          let lastChar = lineString.character(at: lineString.length - 1)
+          // an empty or out-of-bounds range has no last character: no soft hyphen
+          // (1.6.28 DTCoreTextLayoutFrame.m:522 assumed a non-empty line)
+          let lineRangeIsValid =
+            lineRange.location >= 0 && lineRange.length > 0
+            && lineRange.length <= fragmentString.length - lineRange.location
+          let lastChar: unichar =
+            lineRangeIsValid ? fragmentString.character(at: NSMaxRange(lineRange) - 1) : 0
 
           if lastChar == 0x00AD {  // soft hyphen
-            let hyphenatedString =
-              fragment.attributedSubstring(from: lineRange).mutableCopy()
-              as! NSMutableAttributedString
+            let hyphenatedString = NSMutableAttributedString(
+              attributedString: fragment.attributedSubstring(from: lineRange))
             hyphenatedString.replaceCharacters(
               in: NSRange(location: hyphenatedString.length - 1, length: 1), with: "-")
             ctLine = CTLineCreateWithAttributedString(hyphenatedString as CFAttributedString)
@@ -611,20 +654,25 @@ open class CoreTextLayoutFrame: NSObject {
 
           let truncationType = DTCTLineTruncationTypeFromNSLineBreakMode(lineBreakMode)
 
-          var attribStr = truncationString
-          if attribStr == nil {
+          let attribStr: NSAttributedString
+          if let truncationString {
+            attribStr = truncationString
+          } else {
             var index = oldLineRange.location
             if truncationType == .end {
               index += max(oldLineRange.length - 1, 0)
             } else if truncationType == .middle {
               index += max(oldLineRange.length / 2 - 1, 0)
             }
+            // attributes(at:) raises at or past the end; clamp to the last character
+            index = min(max(index, 0), fragment.length - 1)
             var range = NSRange()
-            let attributes = fragment.attributes(at: index, effectiveRange: &range)
+            let attributes =
+              index >= 0 ? fragment.attributes(at: index, effectiveRange: &range) : [:]
             attribStr = NSAttributedString(string: "\u{2026}", attributes: attributes)
           }
 
-          let ellipsisLine = CTLineCreateWithAttributedString(attribStr! as CFAttributedString)
+          let ellipsisLine = CTLineCreateWithAttributedString(attribStr as CFAttributedString)
 
           if let truncatedLine = CTLineCreateTruncatedLine(
             baseLine, Double(availableSpace), truncationType, ellipsisLine)
@@ -635,26 +683,28 @@ open class CoreTextLayoutFrame: NSObject {
             let truncationOccurred = !areLinesEqual(baseLine, ctLine)
             let endOfParagraphIndex = NSMaxRange(currentParagraphRange)
 
+            // the paragraph text before its break, bounded to the string (1.6.28
+            // DTCoreTextLayoutFrame.m:586/600 used the same range unchecked)
+            let paragraphHeadLength = min(
+              max(endOfParagraphIndex - lineRange.location - 1, 0),
+              max(fragment.length - lineRange.location, 0))
+            let paragraphHeadRange = NSRange(
+              location: lineRange.location, length: paragraphHeadLength)
+
             if truncationType == .end {
               if truncationOccurred {
                 let truncationIndex = getTruncationIndex(ctLine, ellipsisLine)
                 if truncationIndex > endOfParagraphIndex {
-                  let subStr = fragment.attributedSubstring(
-                    from: NSRange(
-                      location: lineRange.location,
-                      length: endOfParagraphIndex - lineRange.location - 1))
-                  let attrMutStr = subStr.mutableCopy() as! NSMutableAttributedString
-                  attrMutStr.append(attribStr!)
+                  let attrMutStr = NSMutableAttributedString(
+                    attributedString: fragment.attributedSubstring(from: paragraphHeadRange))
+                  attrMutStr.append(attribStr)
                   ctLine = CTLineCreateWithAttributedString(attrMutStr as CFAttributedString)
                 }
               } else {
                 if maxIndex != endOfParagraphIndex {
-                  let subStr = fragment.attributedSubstring(
-                    from: NSRange(
-                      location: lineRange.location,
-                      length: endOfParagraphIndex - lineRange.location - 1))
-                  let attrMutStr = subStr.mutableCopy() as! NSMutableAttributedString
-                  attrMutStr.append(attribStr!)
+                  let attrMutStr = NSMutableAttributedString(
+                    attributedString: fragment.attributedSubstring(from: paragraphHeadRange))
+                  attrMutStr.append(attribStr)
                   ctLine = CTLineCreateWithAttributedString(attrMutStr as CFAttributedString)
                 }
               }
@@ -700,11 +750,13 @@ open class CoreTextLayoutFrame: NSObject {
             _frame.origin.x + offset
             + CGFloat(CTLineGetPenOffsetForFlush(ctLine, 0.5, Double(availableSpace)))
         case .justified:
+          // the line's last character is read only when it exists
+          let lastLineCharIndex = lineRange.location + lineRange.length - 1
           let isAtEndOfParagraph =
             (currentParagraphRange.location + currentParagraphRange.length <= lineRange.location
               + lineRange.length
-              || (fragment.string as NSString).character(
-                at: lineRange.location + lineRange.length - 1) == 0x2028)
+              || (lastLineCharIndex >= 0 && lastLineCharIndex < fragmentString.length
+                && fragmentString.character(at: lastLineCharIndex) == 0x2028))
 
           if !isAtEndOfParagraph && currentLineWidth > justifyRatio * _frame.size.width {
             if let justifiedLine = CTLineCreateJustifiedLine(ctLine, 1.0, Double(availableSpace)) {
@@ -891,7 +943,7 @@ open class CoreTextLayoutFrame: NSObject {
   @objc open func lineContaining(index: UInt) -> CoreTextLayoutLine? {
     guard let lines = self.lines as? [CoreTextLayoutLine] else { return nil }
     for oneLine in lines {
-      if NSLocationInRange(Int(index), oneLine.stringRange()) { return oneLine }
+      if NSLocationInRange(Int(clamping: index), oneLine.stringRange()) { return oneLine }
     }
     return nil
   }
@@ -901,14 +953,31 @@ open class CoreTextLayoutFrame: NSObject {
     let lineRange = line.stringRange()
     if lineRange.location == 0 { return true }
     guard let fragment = _attributedStringFragment else { return false }
-    let prevChar = (fragment.string as NSString).character(at: lineRange.location - 1)
-    return CharacterSet.newlines.contains(Unicode.Scalar(prevChar)!)
+    let plainString = fragment.string as NSString
+    let prevIndex = lineRange.location - 1
+    guard prevIndex >= 0, prevIndex < plainString.length else { return false }
+    // test the UTF-16 unit like 1.6.28 (DTCoreTextLayoutFrame.m:1807-1810,
+    // characterIsMember: on newlineCharacterSet): a surrogate half (emoji) has no
+    // Unicode.Scalar and is never a newline
+    let prevChar = plainString.character(at: prevIndex)
+    guard let scalar = Unicode.Scalar(prevChar) else { return false }
+    return CharacterSet.newlines.contains(scalar)
   }
 
   /// Determines if the given line is the last in a paragraph.
   @objc open func isLineLast(inParagraph line: CoreTextLayoutLine) -> Bool {
     guard let fragment = _attributedStringFragment else { return false }
-    let lineString = (fragment.string as NSString).substring(with: line.stringRange())
+    let plainString = fragment.string as NSString
+    // substring(with:) raises outside the string; only the in-bounds part can end with
+    // a newline (1.6.28 DTCoreTextLayoutFrame.m:1816 used the range unchecked)
+    let lineRange = line.stringRange()
+    guard lineRange.location >= 0, lineRange.length >= 0,
+      lineRange.location < plainString.length
+    else { return false }
+    let boundedRange = NSRange(
+      location: lineRange.location,
+      length: min(lineRange.length, plainString.length - lineRange.location))
+    let lineString = plainString.substring(with: boundedRange)
     return lineString.hasSuffix("\n")
   }
 
@@ -989,6 +1058,10 @@ open class CoreTextLayoutFrame: NSObject {
   ) -> Bool {
     guard let fragment = _attributedStringFragment else { return false }
     let length = fragment.length
+    // attribute(at:longestEffectiveRange:in:) raises for an index or range outside the
+    // string; only the in-bounds part of the requested range is enumerated
+    guard range.location >= 0, range.length >= 0, range.location < length else { return false }
+    let range = NSRange(location: range.location, length: min(range.length, length - range.location))
     var index = range.location
     var foundBlockAtLevel = false
 
@@ -1236,12 +1309,15 @@ open class CoreTextLayoutFrame: NSObject {
 
     // Draw the background / borders of any visible text blocks below the
     // text. The block range only needs to span the visible lines.
-    if let fragment = _attributedStringFragment, fragment.length > 0 {
-      let firstLine = visibleLines.first!
-      let lastLine = visibleLines.last!
+    if let fragment = _attributedStringFragment, fragment.length > 0,
+      let firstLine = visibleLines.first, let lastLine = visibleLines.last
+    {
       let blockRangeStart = firstLine.stringRange().location
       let blockRangeEnd = NSMaxRange(lastLine.stringRange())
-      let blockRange = NSRange(location: blockRangeStart, length: blockRangeEnd - blockRangeStart)
+      // a truncated last line reports a range from its own string, which can end
+      // before the first line starts: never build a negative length
+      let blockRange = NSRange(
+        location: blockRangeStart, length: max(blockRangeEnd - blockRangeStart, 0))
       _drawTextBlocks(in: context, range: blockRange)
     }
 
@@ -1513,14 +1589,24 @@ open class CoreTextLayoutFrame: NSObject {
     guard let ranges = paragraphRanges else { return UInt(NSNotFound) }
     for (idx, value) in ranges.enumerated() {
       let range = value.rangeValue
-      if NSLocationInRange(Int(stringIndex), range) { return UInt(idx) }
+      if NSLocationInRange(Int(clamping: stringIndex), range) { return UInt(idx) }
     }
     return UInt(NSNotFound)
   }
 
   /// Determines the paragraph range encompassing the given string range.
   @objc open func paragraphRange(containingStringRange stringRange: NSRange) -> NSRange {
+    // a negative, NSNotFound or overflowing range has no paragraph; UInt(negative), the
+    // NSMaxRange addition and the UInt subtraction below would otherwise trap
+    guard stringRange.location >= 0, stringRange.length >= 0,
+      stringRange.location < NSNotFound,
+      stringRange.length <= NSNotFound - stringRange.location
+    else { return NSRange(location: NSNotFound, length: 0) }
+
     let firstParagraphIndex = paragraphIndex(containingStringIndex: UInt(stringRange.location))
+    guard firstParagraphIndex != UInt(NSNotFound) else {
+      return NSRange(location: NSNotFound, length: 0)
+    }
     var lastParagraphIndex: UInt
 
     if stringRange.length > 0 {
@@ -1529,14 +1615,20 @@ open class CoreTextLayoutFrame: NSObject {
       lastParagraphIndex = firstParagraphIndex
     }
 
+    // a range reaching past the last paragraph ends with the paragraphs that exist
+    if lastParagraphIndex == UInt(NSNotFound) {
+      lastParagraphIndex = UInt(max((paragraphRanges?.count ?? 0) - 1, 0))
+    }
+    if lastParagraphIndex < firstParagraphIndex { lastParagraphIndex = firstParagraphIndex }
+
     return NSRange(
       location: Int(firstParagraphIndex), length: Int(lastParagraphIndex - firstParagraphIndex + 1))
   }
 
   /// The text lines that belong to the specified paragraph.
   @objc open func linesInParagraph(at index: UInt) -> [CoreTextLayoutLine]? {
-    guard let ranges = paragraphRanges, Int(index) < ranges.count else { return nil }
-    let range = ranges[Int(index)].rangeValue
+    guard let ranges = paragraphRanges, Int(clamping: index) < ranges.count else { return nil }
+    let range = ranges[Int(clamping: index)].rangeValue
     guard let lines = self.lines as? [CoreTextLayoutLine] else { return nil }
 
     var tmpArray = [CoreTextLayoutLine]()
@@ -1647,7 +1739,8 @@ extension CoreTextLayoutFrame {
     var maxWidth: CGFloat = 0
     var location = range.location
 
-    while location < NSMaxRange(range) {
+    // paragraphRange(for:) raises past the end of the string
+    while location < NSMaxRange(range), location >= 0, location < nsString.length {
       if let nested = _tableStart(at: location, atOrDeeperThan: level) {
         let (nestedWidth, nestedRange) = _naturalTableWidth(
           nested.block.table, level: nested.level, startingAt: location)
@@ -1712,8 +1805,14 @@ extension CoreTextLayoutFrame {
     let scannedRange = NSRange(location: location, length: scanLocation - location)
     guard !cells.isEmpty else { return (0, scannedRange) }
 
+    // unusable cell geometry (negative, zero-span or huge) cannot index the columns
+    guard cells.allSatisfy({ _dtIsUsableCellGeometry($0.block) }) else {
+      return (0, scannedRange)
+    }
+
     let columnCount = max(
-      table.numberOfColumns, cells.map { $0.block.startingColumn + $0.block.columnSpan }.max() ?? 0)
+      min(table.numberOfColumns, _dtMaxTableColumns),
+      cells.map { $0.block.startingColumn + $0.block.columnSpan }.max() ?? 0)
     guard columnCount > 0 else { return (0, scannedRange) }
 
     var columnWidths = [CGFloat](repeating: 0, count: columnCount)
@@ -1963,6 +2062,11 @@ extension CoreTextLayoutFrame {
 
     guard !cells.isEmpty else { return result }
 
+    // unusable cell geometry (negative, zero-span or huge rows/columns from the public
+    // initializer, NSCoding or an extreme colspan/rowspan) cannot index the grid; the
+    // empty result makes the caller lay the content out as normal text
+    guard cells.allSatisfy({ _dtIsUsableCellGeometry($0.block) }) else { return result }
+
     result.range = NSRange(location: location, length: scanLocation - location)
     result.scannedLength = scanLocation - location
 
@@ -1984,7 +2088,8 @@ extension CoreTextLayoutFrame {
       availableWidth - marginLeft - marginRight - edgeLeft - edgeRight, 10)
 
     let columnCount = max(
-      table.numberOfColumns, cells.map { $0.block.startingColumn + $0.block.columnSpan }.max() ?? 0)
+      min(table.numberOfColumns, _dtMaxTableColumns),
+      cells.map { $0.block.startingColumn + $0.block.columnSpan }.max() ?? 0)
 
     guard columnCount > 0 else { return result }
 
@@ -2142,7 +2247,7 @@ extension CoreTextLayoutFrame {
         .filter { $0.block.startingRow >= includedRowCount }
         .map { $0.range.location }
         .min() ?? NSMaxRange(result.range)
-      result.range = NSRange(location: location, length: cutLocation - location)
+      result.range = NSRange(location: location, length: max(cutLocation - location, 0))
     }
 
     for var layout in cellLayouts where layout.block.startingRow < includedRowCount {
@@ -2205,7 +2310,9 @@ extension CoreTextLayoutFrame {
     // 6.5 collapsed borders: each interior boundary keeps only the wider of the two
     // adjacent borders; on the perimeter the wider of the table border and the outer
     // cell borders wins — yielding a single-line grid
-    if table.collapsesBorders {
+    // the collapsed-border grid holds rowCount x columnCount entries; for an extreme
+    // rowspan/colspan it is skipped (borders are then drawn uncollapsed)
+    if table.collapsesBorders, rowCount * columnCount <= 250_000 {
       var grid = [[Int?]](
         repeating: [Int?](repeating: nil, count: columnCount), count: rowCount)
 
@@ -2340,7 +2447,12 @@ extension CoreTextLayoutFrame {
 
   /// The first location after the range's start where floated content begins.
   private func _firstFloatStart(in range: NSRange) -> Int? {
-    guard let fragment = _attributedStringFragment, range.length > 0 else { return nil }
+    guard let fragment = _attributedStringFragment, range.length > 0, range.location >= 0,
+      range.location < fragment.length
+    else { return nil }
+    // attribute(at:longestEffectiveRange:in:) raises for a range past the end of the string
+    let range = NSRange(
+      location: range.location, length: min(range.length, fragment.length - range.location))
 
     let key = NSAttributedString.Key(rawValue: DTFloatStyleAttribute)
     var index = range.location

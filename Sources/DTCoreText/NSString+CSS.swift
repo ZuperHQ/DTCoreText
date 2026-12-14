@@ -109,7 +109,12 @@ extension NSString {
       value *= -1
     }
 
-    return value
+    // Untrusted CSS: a 400-digit number overflows to infinity, and a NaN/infinite text size
+    // or scale propagates. Callers store this in font sizes, insets and block widths that
+    // later go through Int(...) conversions, so keep it finite and within a sane range.
+    guard value.isFinite else { return 0 }
+    let maximumMagnitude: CGFloat = 1_000_000
+    return min(max(value, -maximumMagnitude), maximumMagnitude)
   }
 
   /// Decodes edge inset values from the CSS attribute string.
@@ -338,6 +343,8 @@ extension NSString {
       outChars += 1
     }
 
-    return String(utf16CodeUnits: final_, count: outChars)
+    // decode with repair: an escape like "\D83D" yields a lone UTF-16 surrogate, which
+    // must not reach layout code that converts code units to Unicode scalars
+    return String(decoding: final_[0..<outChars], as: UTF16.self)
   }
 }

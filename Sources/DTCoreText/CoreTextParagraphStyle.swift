@@ -196,78 +196,79 @@ public class CoreTextParagraphStyle: NSObject, NSCopying {
 
   /// Create a CTParagraphStyle from the receiver.
   @objc public func createCTParagraphStyle() -> CTParagraphStyle {
-    let stops: CFArray? = _tabStops != nil ? CFArrayCreateCopy(nil, _tabStops! as CFArray) : nil
-
-    var settings = [CTParagraphStyleSetting]()
-
-    withUnsafePointer(to: &alignment) { ptr in
-      settings.append(
-        CTParagraphStyleSetting(
-          spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: ptr))
-    }
-    withUnsafePointer(to: &firstLineHeadIndent) { ptr in
-      settings.append(
-        CTParagraphStyleSetting(
-          spec: .firstLineHeadIndent, valueSize: MemoryLayout<CGFloat>.size, value: ptr))
-    }
-    withUnsafePointer(to: &defaultTabInterval) { ptr in
-      settings.append(
-        CTParagraphStyleSetting(
-          spec: .defaultTabInterval, valueSize: MemoryLayout<CGFloat>.size, value: ptr))
+    // Only real CTTextTab objects may reach CoreText; `tabStops` is a public `[Any]?`.
+    let stops: CFArray? = _tabStops.map { tabStops in
+      Self.ctTextTabs(in: tabStops) as NSArray as CFArray
     }
 
-    // We need to use withExtendedLifetime to keep stops alive
-    return withExtendedLifetime(stops) {
-      var stopsPtr = stops
-      withUnsafePointer(to: &stopsPtr) { ptr in
-        settings.append(
-          CTParagraphStyleSetting(
-            spec: .tabStops, valueSize: MemoryLayout<CFArray?>.size, value: ptr))
-      }
-      withUnsafePointer(to: &paragraphSpacing) { ptr in
-        settings.append(
-          CTParagraphStyleSetting(
-            spec: .paragraphSpacing, valueSize: MemoryLayout<CGFloat>.size, value: ptr))
-      }
-      withUnsafePointer(to: &paragraphSpacingBefore) { ptr in
-        settings.append(
-          CTParagraphStyleSetting(
-            spec: .paragraphSpacingBefore, valueSize: MemoryLayout<CGFloat>.size, value: ptr))
-      }
-      withUnsafePointer(to: &headIndent) { ptr in
-        settings.append(
-          CTParagraphStyleSetting(
-            spec: .headIndent, valueSize: MemoryLayout<CGFloat>.size, value: ptr))
-      }
-      withUnsafePointer(to: &tailIndent) { ptr in
-        settings.append(
-          CTParagraphStyleSetting(
-            spec: .tailIndent, valueSize: MemoryLayout<CGFloat>.size, value: ptr))
-      }
-      withUnsafePointer(to: &baseWritingDirection) { ptr in
-        settings.append(
-          CTParagraphStyleSetting(
-            spec: .baseWritingDirection, valueSize: MemoryLayout<CTWritingDirection>.size,
-            value: ptr))
-      }
-      withUnsafePointer(to: &lineHeightMultiple) { ptr in
-        settings.append(
-          CTParagraphStyleSetting(
-            spec: .lineHeightMultiple, valueSize: MemoryLayout<CGFloat>.size, value: ptr))
-      }
-      withUnsafePointer(to: &minimumLineHeight) { ptr in
-        settings.append(
-          CTParagraphStyleSetting(
-            spec: .minimumLineHeight, valueSize: MemoryLayout<CGFloat>.size, value: ptr))
-      }
-      withUnsafePointer(to: &maximumLineHeight) { ptr in
-        settings.append(
-          CTParagraphStyleSetting(
-            spec: .maximumLineHeight, valueSize: MemoryLayout<CGFloat>.size, value: ptr))
-      }
+    // Every value pointer handed to CTParagraphStyleCreate must stay valid until that call
+    // returns. Pointers obtained from separate `withUnsafePointer(to: &property)` calls are
+    // only valid inside their own closure (a class property may be materialized into a
+    // temporary), so all values are copied into locals that outlive the create call.
+    // 1.6.28 used ivar addresses in a C array (DTCoreTextParagraphStyle.m:186).
+    var alignmentValue = alignment
+    var writingDirectionValue = baseWritingDirection
+    var stopsValue = stops
+    let floatValues: [CGFloat] = [
+      firstLineHeadIndent,  // 0
+      defaultTabInterval,  // 1
+      paragraphSpacing,  // 2
+      paragraphSpacingBefore,  // 3
+      headIndent,  // 4
+      tailIndent,  // 5
+      lineHeightMultiple,  // 6
+      minimumLineHeight,  // 7
+      maximumLineHeight,  // 8
+    ]
+    let floatSize = MemoryLayout<CGFloat>.size
 
-      return CTParagraphStyleCreate(settings, settings.count)
+    return withUnsafePointer(to: &alignmentValue) { alignmentPtr -> CTParagraphStyle in
+      withUnsafePointer(to: &writingDirectionValue) { writingDirectionPtr -> CTParagraphStyle in
+        withUnsafePointer(to: &stopsValue) { stopsPtr -> CTParagraphStyle in
+          floatValues.withUnsafeBufferPointer { floats -> CTParagraphStyle in
+            guard let f = floats.baseAddress else { return CTParagraphStyleCreate(nil, 0) }
+
+            let settings: [CTParagraphStyleSetting] = [
+              CTParagraphStyleSetting(
+                spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size,
+                value: alignmentPtr),
+              CTParagraphStyleSetting(spec: .firstLineHeadIndent, valueSize: floatSize, value: f),
+              CTParagraphStyleSetting(
+                spec: .defaultTabInterval, valueSize: floatSize, value: f + 1),
+              CTParagraphStyleSetting(
+                spec: .tabStops, valueSize: MemoryLayout<CFArray?>.size, value: stopsPtr),
+              CTParagraphStyleSetting(spec: .paragraphSpacing, valueSize: floatSize, value: f + 2),
+              CTParagraphStyleSetting(
+                spec: .paragraphSpacingBefore, valueSize: floatSize, value: f + 3),
+              CTParagraphStyleSetting(spec: .headIndent, valueSize: floatSize, value: f + 4),
+              CTParagraphStyleSetting(spec: .tailIndent, valueSize: floatSize, value: f + 5),
+              CTParagraphStyleSetting(
+                spec: .baseWritingDirection, valueSize: MemoryLayout<CTWritingDirection>.size,
+                value: writingDirectionPtr),
+              CTParagraphStyleSetting(
+                spec: .lineHeightMultiple, valueSize: floatSize, value: f + 6),
+              CTParagraphStyleSetting(spec: .minimumLineHeight, valueSize: floatSize, value: f + 7),
+              CTParagraphStyleSetting(spec: .maximumLineHeight, valueSize: floatSize, value: f + 8),
+            ]
+
+            return CTParagraphStyleCreate(settings, settings.count)
+          }
+        }
+      }
     }
+  }
+
+  /// The elements of `objects` that really are `CTTextTab` instances. A Swift `as!` / `as?`
+  /// cast to a CoreFoundation type is unchecked, so the CF type ID is compared instead.
+  private static func ctTextTabs(in objects: NSArray) -> [CTTextTab] {
+    var tabs = [CTTextTab]()
+    for object in objects {
+      let cfObject = object as AnyObject
+      if CFGetTypeID(cfObject) == CTTextTabGetTypeID() {
+        tabs.append(unsafeDowncast(cfObject, to: CTTextTab.self))
+      }
+    }
+    return tabs
   }
 
   /// Create a new `NSParagraphStyle` from the receiver.
@@ -300,8 +301,7 @@ public class CoreTextParagraphStyle: NSObject, NSCopying {
     if let stops = _tabStops {
       var tabs = [NSTextTab]()
 
-      for object in stops {
-        let tab = object as! CTTextTab
+      for tab in Self.ctTextTabs(in: stops) {
         let ctAlignment = CTTextTabGetAlignment(tab)
         let nsAlignment = Self.nsTextAlignment(from: ctAlignment)
         let location = CGFloat(CTTextTabGetLocation(tab))

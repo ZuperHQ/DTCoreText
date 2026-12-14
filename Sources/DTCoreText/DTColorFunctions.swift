@@ -112,19 +112,27 @@ public func DTHexStringFromDTColor(_ color: DTColor) -> String? {
   let count = cgColor.numberOfComponents
   guard let components = cgColor.components else { return nil }
 
+  // UInt(_:) traps on negative, NaN or huge values; extended-range colors (e.g. CSS
+  // rgb(-5,0,0) or rgb(300,0,0)) carry components outside 0...1, so clamp first.
+  // 1.6.28 used a C cast (DTColorFunctions.m:291), which never trapped.
+  func byteValue(_ component: CGFloat) -> UInt {
+    guard component.isFinite else { return 0 }
+    return UInt(min(max(component, 0), 1) * 255.0)
+  }
+
   // Grayscale
-  if count == 2 {
-    let white = UInt(components[0] * 255.0)
+  if count == 2 && components.count >= 1 {
+    let white = byteValue(components[0])
     return String(format: "%02x%02x%02x", white, white, white)
   }
 
   // RGB
-  if count == 4 {
+  if count == 4 && components.count >= 3 {
     return String(
       format: "%02x%02x%02x",
-      UInt(components[0] * 255.0),
-      UInt(components[1] * 255.0),
-      UInt(components[2] * 255.0))
+      byteValue(components[0]),
+      byteValue(components[1]),
+      byteValue(components[2]))
   }
 
   // Unsupported color space

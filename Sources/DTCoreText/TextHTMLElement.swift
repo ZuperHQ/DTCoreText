@@ -60,14 +60,16 @@ open class TextHTMLElement: HTMLElement {
       text = _text.normalizingWhitespace()
     }
 
-    let attributes = attributesForAttributedStringRepresentation() as! [NSAttributedString.Key: Any]
+    let attributes =
+      (attributesForAttributedStringRepresentation() as? [NSAttributedString.Key: Any]) ?? [:]
 
     if self.fontVariant == .normal {
       // make a new attributed string from the text
       return NSAttributedString(string: text, attributes: attributes)
     } else {
-      if self.fontDescriptor.supportsNativeSmallCaps() {
-        let smallDesc = self.fontDescriptor.copy() as! CoreTextFontDescriptor
+      if self.fontDescriptor.supportsNativeSmallCaps(),
+        let smallDesc = self.fontDescriptor.copy() as? CoreTextFontDescriptor
+      {
         smallDesc.smallCapsFeature = true
 
         var smallAttributes = attributes

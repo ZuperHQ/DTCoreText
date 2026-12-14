@@ -214,7 +214,10 @@
       }
 
       let visibleRange = layoutFrame.visibleStringRange()
-      var extract = (fragment.string as NSString).substring(from: visibleRange.location)
+      // substring(from:) raises past the end of the string
+      let plainString = fragment.string as NSString
+      var extract = plainString.substring(
+        from: min(max(visibleRange.location, 0), plainString.length))
 
       if extract.count > 10 {
         extract = String(extract.prefix(10))
@@ -378,10 +381,9 @@
                 // plain `NSTextAttachment`s bypass this custom-view path.
                 newCustomAttachmentView = _delegate?.attributedTextContentView?(
                   self, viewForAttachment: dtAttachment, frame: frameForSubview)
-              } else if _delegateFlags.supportsGenericCustomViews {
-                let string =
-                  layoutString.attributedSubstring(from: runRange).mutableCopy()
-                  as! NSMutableAttributedString
+              } else if _delegateFlags.supportsGenericCustomViews,
+                let string = Self._mutableSubstring(of: layoutString, range: runRange)
+              {
                 string.addAttributes(
                   Dictionary(
                     uniqueKeysWithValues: (oneRun.attributes as? [String: Any] ?? [:]).map {
@@ -429,14 +431,16 @@
               }
 
               if _delegateFlags.supportsCustomViewsForLinks {
-                let attributes = layoutString.attributes(at: runRange.location, effectiveRange: nil)
+                // attributes(at:) raises at or past the end of the string: no GUID then
+                let attributes =
+                  (runRange.location >= 0 && runRange.location < layoutString.length)
+                  ? layoutString.attributes(at: runRange.location, effectiveRange: nil) : [:]
                 let guid = attributes[NSAttributedString.Key(DTGUIDAttribute)] as? String ?? ""
                 newCustomLinkView = _delegate?.attributedTextContentView?(
                   self, viewForLink: linkURL, identifier: guid, frame: frameForSubview)
-              } else if _delegateFlags.supportsGenericCustomViews {
-                let string =
-                  layoutString.attributedSubstring(from: runRange).mutableCopy()
-                  as! NSMutableAttributedString
+              } else if _delegateFlags.supportsGenericCustomViews,
+                let string = Self._mutableSubstring(of: layoutString, range: runRange)
+              {
                 string.addAttributes(
                   Dictionary(
                     uniqueKeysWithValues: (oneRun.attributes as? [String: Any] ?? [:]).map {
@@ -458,6 +462,18 @@
       }
 
       CATransaction.commit()
+    }
+
+    /// A mutable copy of `string`'s substring in `range`, or nil when the range lies outside
+    /// the string (`attributedSubstring(from:)` raises for it). Replaces
+    /// `attributedSubstring(from:).mutableCopy() as! NSMutableAttributedString`.
+    private static func _mutableSubstring(of string: NSAttributedString, range: NSRange)
+      -> NSMutableAttributedString?
+    {
+      guard range.location >= 0, range.length >= 0, range.location <= string.length,
+        range.length <= string.length - range.location
+      else { return nil }
+      return NSMutableAttributedString(attributedString: string.attributedSubstring(from: range))
     }
 
     open override func layoutSubviews() {
@@ -645,13 +661,13 @@
     }
 
     open override var intrinsicContentSize: CGSize {
-      guard self.layoutFrame != nil else {
+      guard let layoutFrame = self.layoutFrame else {
         return CGSize(width: UIView.noIntrinsicMetric, height: UIView.noIntrinsicMetric)
       }
 
       return CGSize(
-        width: _layoutFrame!.frame.size.width + _edgeInsets.left + _edgeInsets.right,
-        height: _layoutFrame!.frame.maxY + _edgeInsets.bottom
+        width: layoutFrame.frame.size.width + _edgeInsets.left + _edgeInsets.right,
+        height: layoutFrame.frame.maxY + _edgeInsets.bottom
       )
     }
 
@@ -939,15 +955,24 @@
             rect.size.height = CGFloat(CGFLOAT_HEIGHT_UNKNOWN)
           }
 
-          _layoutFrame = theLayouter.layoutFrame(with: rect, range: NSRange(location: 0, length: 0))
-          _layoutFrame?.numberOfLines = _numberOfLines
-          _layoutFrame?.lineBreakMode = _lineBreakMode
-          _layoutFrame?.truncationString = _truncationString
+          // the layouter returns nil e.g. for an empty attributed string (an empty note):
+          // there is nothing to lay out or announce
+          guard
+            let newLayoutFrame = theLayouter.layoutFrame(
+              with: rect, range: NSRange(location: 0, length: 0))
+          else {
+            _layoutFrame = nil
+            return nil
+          }
+          _layoutFrame = newLayoutFrame
+          newLayoutFrame.numberOfLines = _numberOfLines
+          newLayoutFrame.lineBreakMode = _lineBreakMode
+          newLayoutFrame.truncationString = _truncationString
 
           // Post notification for initial layout
           let neededSize = CGSize(
-            width: _layoutFrame!.frame.size.width + _edgeInsets.left + _edgeInsets.right,
-            height: _layoutFrame!.frame.maxY + _edgeInsets.bottom
+            width: newLayoutFrame.frame.size.width + _edgeInsets.left + _edgeInsets.right,
+            height: newLayoutFrame.frame.maxY + _edgeInsets.bottom
           )
 
           let optimalFrame = CGRect(
@@ -963,16 +988,20 @@
 
           // Set text block handler if delegate supports it
           if _delegateFlags.supportsNotificationBeforeTextBoxDrawing {
-            _layoutFrame?.textBlockHandler = {
-              [weak self] textBlock, blockFrame, context, shouldDrawDefaultBackground in
-              guard let self else { return }
+            // the handler runs while this frame draws (possibly on a tile thread, while
+            // the main thread replaces `_layoutFrame`): pass the frame being drawn
+            // instead of force-unwrapping `_layoutFrame`
+            newLayoutFrame.textBlockHandler = {
+              [weak self, weak newLayoutFrame] textBlock, blockFrame, context,
+              shouldDrawDefaultBackground in
+              guard let self, let drawingFrame = newLayoutFrame else { return }
               let result =
                 self._delegate?.attributedTextContentView?(
                   self,
                   shouldDrawBackgroundFor: textBlock,
                   frame: blockFrame,
                   context: context,
-                  forLayoutFrame: self._layoutFrame!
+                  forLayoutFrame: drawingFrame
                 ) ?? true
 
               shouldDrawDefaultBackground.pointee = ObjCBool(result)
@@ -1075,9 +1104,17 @@
     open func contentImage(with contentBounds: CGRect, options: CoreTextLayoutFrameDrawingOptions)
       -> UIImage?
     {
-      UIGraphicsBeginImageContextWithOptions(contentBounds.size, false, 0)
+      // UIGraphicsBeginImageContextWithOptions throws for an empty or invalid size
+      // (iOS 17+): there is no image to make then
+      let size = contentBounds.size
+      guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 else {
+        return nil
+      }
+
+      UIGraphicsBeginImageContextWithOptions(size, false, 0)
 
       guard let context = UIGraphicsGetCurrentContext() else {
+        UIGraphicsEndImageContext()
         return nil
       }
 

@@ -50,7 +50,7 @@ public class HTMLWriter: NSObject {
     // Up-migrate any legacy `DTTextListsAttribute` into `NSParagraphStyle.textLists`
     // so that the rest of the writer can read list info from a single source of truth.
     // For attributed strings produced by current DTCoreText code this is a cheap no-op.
-    let mutable = attributedString.mutableCopy() as! NSMutableAttributedString
+    let mutable = NSMutableAttributedString(attributedString: attributedString)
     mutable.dtct_migrateLegacyListAttribute()
     attributedStringStorage = mutable
     super.init()
@@ -84,7 +84,8 @@ public class HTMLWriter: NSObject {
       index = styleArray.count
     }
 
-    let prefix = String(elementName[elementName.startIndex])
+    // paragraphTagName is public and can be set to ""; subscripting startIndex would trap.
+    let prefix = elementName.first.map { String($0) } ?? ""
     return "\(prefix)\(index)"
   }
 
@@ -133,9 +134,16 @@ public class HTMLWriter: NSObject {
 
   // MARK: - Table Tags
 
+  /// `Int(_:)` that never traps: 0 for NaN / infinity, clamped to a sane pixel range.
+  private static func _safeInt(_ value: CGFloat) -> Int {
+    guard value.isFinite else { return 0 }
+    return Int(max(min(value, 1e9), -1e9))
+  }
+
   /// CSS pixel string for a point value, without trailing fraction noise.
   private func _pixelString(_ value: CGFloat) -> String {
-    if value == value.rounded() {
+    // Int(_:) traps on infinity and on values outside Int's range; those take the %g path.
+    if value.isFinite, abs(value) < 1e15, value == value.rounded() {
       return "\(Int(value))px"
     }
     return String(format: "%gpx", Double(value))
@@ -341,10 +349,21 @@ public class HTMLWriter: NSObject {
       let paragraphFont: CTFont?
       if paragraphRange.length > 0 {
         let fontKey = NSAttributedString.Key(rawValue: kCTFontAttributeName as String)
-        paragraphFont =
+        let fontValue =
           attributedStringStorage.attribute(
             fontKey, at: paragraphRange.location, longestEffectiveRange: &fontEffectiveRange,
-            in: paragraphRange) as! CTFont?
+            in: paragraphRange)
+        // A CF cast is not checked at runtime; verify the type (UIFont is toll-free bridged to
+        // CTFont and passes) so a foreign value under "NSFont" never reaches CoreText.
+        if let fontValue, CFGetTypeID(fontValue as AnyObject) == CTFontGetTypeID() {
+          paragraphFont = unsafeDowncast(fontValue as AnyObject, to: CTFont.self)
+        } else {
+          #if canImport(UIKit)
+            paragraphFont = (fontValue as? UIFont).map { DTCTFontCreateWithUIFont($0) }
+          #else
+            paragraphFont = nil
+          #endif
+        }
       } else {
         paragraphFont = nil
       }
@@ -807,7 +826,7 @@ public class HTMLWriter: NSObject {
             let encoded = pngData.base64EncodedString()
             let size = image.size
             retString +=
-              "<img style=\"width:\(Int(size.width))px;height:\(Int(size.height))px;\(floatCSS ?? "")\" "
+              "<img style=\"width:\(HTMLWriter._safeInt(size.width))px;height:\(HTMLWriter._safeInt(size.height))px;\(floatCSS ?? "")\" "
               + "src=\"data:image/png;base64,\(encoded)\" />"
           }
 
@@ -1075,7 +1094,7 @@ public class HTMLWriter: NSObject {
       for oneKey in keys {
         if let styleArray = styleLookup[oneKey] {
           for (idx, style) in styleArray.enumerated() {
-            let className = "\(String(oneKey[oneKey.startIndex]))\(idx + 1)"
+            let className = "\(oneKey.first.map { String($0) } ?? "")\(idx + 1)"
             styleBlock += "\(oneKey).\(className) {\(style)}\n"
           }
         }

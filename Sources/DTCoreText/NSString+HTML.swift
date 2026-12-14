@@ -222,16 +222,20 @@ extension String {
       if let entity = entityReverseLookup[key] {
         tmpString.append(entity)
       } else if oneChar <= 255 {
-        tmpString.append(Character(Unicode.Scalar(oneChar)!))
-      } else if UTF16.isLeadSurrogate(oneChar) {
+        // UInt8 init is non-failable; every value 0...255 is a valid scalar.
+        tmpString.unicodeScalars.append(Unicode.Scalar(UInt8(truncatingIfNeeded: oneChar)))
+      } else if UTF16.isLeadSurrogate(oneChar),
+        codeUnits.index(after: index) < codeUnits.endIndex,
+        UTF16.isTrailSurrogate(codeUnits[codeUnits.index(after: index)])
+      {
         let nextIndex = codeUnits.index(after: index)
-        if nextIndex < codeUnits.endIndex {
-          let lowChar = codeUnits[nextIndex]
-          let u32code = UTF16.decode(UTF16.EncodedScalar([oneChar, lowChar]))
-          tmpString.append("&#\(u32code.value);")
-          index = nextIndex
-        }
+        let lowChar = codeUnits[nextIndex]
+        // Same math as CFStringGetLongCharacterForSurrogatePair, only for a valid pair.
+        let u32code = 0x10000 + ((UInt32(oneChar) - 0xD800) << 10) + (UInt32(lowChar) - 0xDC00)
+        tmpString.append("&#\(u32code);")
+        index = nextIndex
       } else {
+        // Includes a lone (unpaired) surrogate, which 1.6.28 also emitted as a numeric reference.
         tmpString.append("&#\(oneChar);")
       }
       index = codeUnits.index(after: index)

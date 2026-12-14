@@ -9,6 +9,11 @@ open class CoreTextFontCollection: NSObject, @unchecked Sendable {
   private var _fontDescriptors: NSArray?
   private var _fontMatchCache: NSCache<NSString, CoreTextFontDescriptor>?
 
+  /// Guards the lazily created `_fontDescriptors` / `_fontMatchCache`: the shared instance
+  /// is used from `preloadFontLookupTable()` on a detached task, and an unsynchronized
+  /// lazy assignment of a reference from two threads can over-release it.
+  private let _lazyStateLock = NSLock()
+
   private static let _sharedCollection = OSAllocatedUnfairLock<CoreTextFontCollection?>(
     initialState: nil)
 
@@ -35,8 +40,9 @@ open class CoreTextFontCollection: NSObject, @unchecked Sendable {
       descriptor.fontFamily ?? "", descriptor.boldTrait ? 1 : 0, descriptor.italicTrait ? 1 : 0)
 
     // try cache
-    if let firstMatch = fontMatchCache.object(forKey: cacheKey) {
-      let retMatch = firstMatch.copy() as! CoreTextFontDescriptor
+    if let firstMatch = fontMatchCache.object(forKey: cacheKey),
+      let retMatch = firstMatch.copy() as? CoreTextFontDescriptor
+    {
       retMatch.pointSize = descriptor.pointSize
       return retMatch
     }
@@ -52,7 +58,7 @@ open class CoreTextFontCollection: NSObject, @unchecked Sendable {
     if let firstMatch = matching.first as? CoreTextFontDescriptor {
       fontMatchCache.setObject(firstMatch, forKey: cacheKey)
 
-      let retMatch = firstMatch.copy() as! CoreTextFontDescriptor
+      guard let retMatch = firstMatch.copy() as? CoreTextFontDescriptor else { return nil }
       retMatch.pointSize = descriptor.pointSize
       return retMatch
     }
@@ -64,6 +70,9 @@ open class CoreTextFontCollection: NSObject, @unchecked Sendable {
 
   /// The font descriptors describing all fonts in the receiver's font collection
   @objc public func fontDescriptors() -> NSArray {
+    _lazyStateLock.lock()
+    defer { _lazyStateLock.unlock() }
+
     if let existing = _fontDescriptors {
       return existing
     }
@@ -88,6 +97,9 @@ open class CoreTextFontCollection: NSObject, @unchecked Sendable {
   }
 
   private var fontMatchCache: NSCache<NSString, CoreTextFontDescriptor> {
+    _lazyStateLock.lock()
+    defer { _lazyStateLock.unlock() }
+
     if let existing = _fontMatchCache {
       return existing
     }

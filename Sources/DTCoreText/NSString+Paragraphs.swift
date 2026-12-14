@@ -19,11 +19,17 @@ extension NSString {
     var beginIndex: CFIndex = 0
     var endIndex: CFIndex = 0
 
-    CFStringGetParagraphBounds(
-      self as CFString, CFRangeMake(range.location, range.length), &beginIndex, &endIndex, nil)
+    // CFStringGetParagraphBounds aborts on a range outside the string (e.g. rangeOfParagraph(at:)
+    // with index == length, or NSNotFound). Clamp it into the string; in-bounds input is unchanged.
+    let stringLength = self.length
+    let clampedLocation = min(max(range.location, 0), stringLength)
+    let clampedLength = min(max(range.length, 0), stringLength - clampedLocation)
 
-    parBegIndex?.pointee = UInt(beginIndex)
-    parEndIndex?.pointee = UInt(endIndex)
+    CFStringGetParagraphBounds(
+      self as CFString, CFRangeMake(clampedLocation, clampedLength), &beginIndex, &endIndex, nil)
+
+    parBegIndex?.pointee = UInt(clamping: beginIndex)
+    parEndIndex?.pointee = UInt(clamping: endIndex)
 
     return NSRange(location: beginIndex, length: endIndex - beginIndex)
   }
@@ -40,6 +46,11 @@ extension NSString {
       return true
     }
 
+    // character(at:) raises NSRangeException past the end (1.6.28 did too); treat as "no".
+    guard index <= UInt(length) else {
+      return false
+    }
+
     // beginning of any other paragraph is after NL
     if character(at: Int(index) - 1) == UInt16(0x0A) /* '\n' */ {
       return true
@@ -53,7 +64,7 @@ extension NSString {
   /// - Returns: The string range of the paragraph
   @objc public func rangeOfParagraph(at index: UInt) -> NSRange {
     return rangeOfParagraphsContaining(
-      NSRange(location: Int(index), length: 1), parBegIndex: nil, parEndIndex: nil)
+      NSRange(location: Int(clamping: index), length: 1), parBegIndex: nil, parEndIndex: nil)
   }
 
   /// Counts the number of paragraphs in the receiver.

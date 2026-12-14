@@ -26,7 +26,7 @@ extension NSAttributedString {
   {
     let archiveValue = attrs[NSAttributedString.Key(rawValue: DTArchivingAttribute)]
     if let archiveDict = archiveValue as? NSDictionary {
-      return archiveDict.mutableCopy() as! NSMutableDictionary
+      return NSMutableDictionary(dictionary: archiveDict)
     }
     return NSMutableDictionary()
   }
@@ -36,7 +36,7 @@ extension NSAttributedString {
   /// Archives the attributed string to `Data` using `NSKeyedArchiver`.
   @objc
   public func convertToData() -> Data? {
-    let appendString = self.mutableCopy() as! NSMutableAttributedString
+    let appendString = NSMutableAttributedString(attributedString: self)
 
     #if canImport(UIKit)
       let length = self.length
@@ -71,11 +71,17 @@ extension NSAttributedString {
               NSAttributedString.Key(rawValue: kCTRunDelegateAttributeName as String), range: range)
           }
 
+          // HTMLElement stores a CGColor here, but the attribute is public; check the CF type
+          // first (a CF `as!` is not checked at runtime), accept a UIColor, skip anything else.
           if let strokeColorRef = attrs[
-            NSAttributedString.Key(rawValue: DTBackgroundStrokeColorAttribute)]
+            NSAttributedString.Key(rawValue: DTBackgroundStrokeColorAttribute)],
+            let strokeColor = { () -> UIColor? in
+              if let color = strokeColorRef as? UIColor { return color }
+              let cfValue = strokeColorRef as AnyObject
+              guard CFGetTypeID(cfValue) == CGColor.typeID else { return nil }
+              return UIColor(cgColor: unsafeDowncast(cfValue, to: CGColor.self))
+            }()
           {
-            let strokeCGColor = strokeColorRef as! CGColor
-            let strokeColor = UIColor(cgColor: strokeCGColor)
             dict.setObject(strokeColor, forKey: DTBackgroundStrokeColorAttribute as NSString)
             appendString.addAttribute(
               NSAttributedString.Key(rawValue: DTArchivingAttribute), value: dict, range: range)
@@ -182,6 +188,8 @@ extension NSAttributedString {
   /// Returns the dictionary of custom HTML attributes at the given index.
   @objc
   public func htmlAttributes(at index: Int) -> [String: Any]? {
+    // attribute(_:at:effectiveRange:) raises NSRangeException outside the string (e.g. NSNotFound).
+    guard index >= 0, index < length else { return nil }
     return attribute(
       NSAttributedString.Key(rawValue: DTCustomAttributesAttribute), at: index, effectiveRange: nil)
       as? [String: Any]
@@ -191,6 +199,10 @@ extension NSAttributedString {
   @objc
   public func rangeOfHTMLAttribute(_ name: String, at index: Int) -> NSRange {
     var rangeSoFar = NSRange(location: 0, length: 0)
+    // attribute(_:at:effectiveRange:) raises NSRangeException outside the string (e.g. NSNotFound).
+    guard index >= 0, index < length else {
+      return NSRange(location: NSNotFound, length: 0)
+    }
     guard
       let attributes = attribute(
         NSAttributedString.Key(rawValue: DTCustomAttributesAttribute), at: index,

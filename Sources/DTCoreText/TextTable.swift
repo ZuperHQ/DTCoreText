@@ -48,7 +48,8 @@ public class TextTable: TextBlock, @unchecked Sendable {
   @objc public required init?(coder aDecoder: NSCoder) {
     numberOfColumns = aDecoder.decodeInteger(forKey: "numberOfColumns")
     layoutAlgorithm =
-      LayoutAlgorithm(rawValue: UInt(aDecoder.decodeInteger(forKey: "layoutAlgorithm")))
+      UInt(exactly: aDecoder.decodeInteger(forKey: "layoutAlgorithm"))
+      .flatMap { LayoutAlgorithm(rawValue: $0) }
       ?? .automaticLayoutAlgorithm
     collapsesBorders = aDecoder.decodeBool(forKey: "collapsesBorders")
     hidesEmptyCells = aDecoder.decodeBool(forKey: "hidesEmptyCells")

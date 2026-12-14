@@ -103,7 +103,8 @@
 
     /// Scrolls until the given text range is visible.
     @objc public func scrollRangeToVisible(_ range: NSRange, animated: Bool) {
-      guard
+      // UInt(negative) traps; a negative location has no line
+      guard range.location >= 0,
         let line = attributedTextContentView.layoutFrame?.lineContaining(
           index: UInt(range.location))
       else { return }
@@ -171,7 +172,10 @@
         return existing
       }
 
-      let classToUse = classForContentView() as! AttributedTextContentView.Type
+      // an override returning a class that is not a content view falls back to the default
+      let classToUse =
+        (classForContentView() as? AttributedTextContentView.Type)
+        ?? AttributedTextContentView.self
       // Place the content view at (0, 0) in the scroll view's content
       // coordinate space. We must NOT use bounds.inset(by:) because
       // UIScrollView's bounds.origin reflects contentOffset, which becomes

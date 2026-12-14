@@ -18,6 +18,12 @@
 
 #if (canImport(AppKit) && !targetEnvironment(macCatalyst)) || (canImport(UIKit) && compiler(>=6.4))
 
+  /// `numericCast` that returns nil instead of trapping when the value does not fit the
+  /// destination (e.g. `Layer.padding` = -1 into an unsigned raw type on another SDK).
+  private func dtExactCast<T: BinaryInteger, U: BinaryInteger>(_ value: T) -> U? {
+    return U(exactly: value)
+  }
+
   /// Converts between the DT text block model classes and their system counterparts.
   ///
   /// The system expresses table membership through shared instances: all paragraphs of one
@@ -92,7 +98,9 @@
       // raw values are identical by design; numericCast bridges the differing
       // signedness of the imported enums across SDK versions
       result.layoutAlgorithm =
-        NSTextTable.LayoutAlgorithm(rawValue: numericCast(table.layoutAlgorithm.rawValue))!
+        dtExactCast(table.layoutAlgorithm.rawValue).flatMap {
+          NSTextTable.LayoutAlgorithm(rawValue: $0)
+        } ?? .automaticLayoutAlgorithm
       result.collapsesBorders = table.collapsesBorders
       result.hidesEmptyCells = table.hidesEmptyCells
 
@@ -149,8 +157,9 @@
       let result = TextTable()
       result.numberOfColumns = nsTable.numberOfColumns
       result.layoutAlgorithm =
-        TextTable.LayoutAlgorithm(rawValue: numericCast(nsTable.layoutAlgorithm.rawValue))
-        ?? .automaticLayoutAlgorithm
+        dtExactCast(nsTable.layoutAlgorithm.rawValue).flatMap {
+          TextTable.LayoutAlgorithm(rawValue: $0)
+        } ?? .automaticLayoutAlgorithm
       result.collapsesBorders = nsTable.collapsesBorders
       result.hidesEmptyCells = nsTable.hidesEmptyCells
 
@@ -193,9 +202,15 @@
         result.enumerateAttribute(.paragraphStyle, in: range, options: []) {
           styleValue, styleRange, _ in
           let style = (styleValue as? NSParagraphStyle) ?? NSParagraphStyle.default
-          let mutableStyle = style.mutableCopy() as! NSMutableParagraphStyle
+          let mutableStyle: NSMutableParagraphStyle
+          if let copied = style.mutableCopy() as? NSMutableParagraphStyle {
+            mutableStyle = copied
+          } else {
+            mutableStyle = NSMutableParagraphStyle()
+            mutableStyle.setParagraphStyle(style)
+          }
           mutableStyle.textBlocks = nativeBlocks
-          newStyles.append((mutableStyle.copy() as! NSParagraphStyle, styleRange))
+          newStyles.append(((mutableStyle.copy() as? NSParagraphStyle) ?? mutableStyle, styleRange))
         }
       }
 
@@ -241,18 +256,28 @@
 
     private static func copyProperties(from block: TextBlock, to nsBlock: NSTextBlock) {
       for dimension in allDimensions {
-        let nsDimension = NSTextBlock.Dimension(rawValue: numericCast(dimension.rawValue))!
-        let nsType = NSTextBlock.ValueType(
-          rawValue: numericCast(block.valueType(for: dimension).rawValue))!
+        guard
+          let nsDimension = dtExactCast(dimension.rawValue).flatMap({
+            NSTextBlock.Dimension(rawValue: $0)
+          })
+        else { continue }
+        let nsType =
+          dtExactCast(block.valueType(for: dimension).rawValue).flatMap {
+            NSTextBlock.ValueType(rawValue: $0)
+          } ?? .absoluteValueType
         nsBlock.setValue(block.value(for: dimension), type: nsType, for: nsDimension)
       }
 
       for layer in allLayers {
-        let nsLayer = NSTextBlock.Layer(rawValue: numericCast(layer.rawValue))!
+        guard
+          let nsLayer = dtExactCast(layer.rawValue).flatMap({ NSTextBlock.Layer(rawValue: $0) })
+        else { continue }
 
         for edge in allEdges {
-          let nsType = NSTextBlock.ValueType(
-            rawValue: numericCast(block.widthValueType(for: layer, edge: edge).rawValue))!
+          let nsType =
+            dtExactCast(block.widthValueType(for: layer, edge: edge).rawValue).flatMap {
+              NSTextBlock.ValueType(rawValue: $0)
+            } ?? .absoluteValueType
           nsBlock.dt_setWidth(
             block.width(for: layer, edge: edge), type: nsType, for: nsLayer, edge: edge)
         }
@@ -263,24 +288,36 @@
       }
 
       nsBlock.backgroundColor = block.backgroundColor
-      nsBlock.verticalAlignment = NSTextBlock.VerticalAlignment(
-        rawValue: numericCast(block.verticalAlignment.rawValue))!
+      nsBlock.verticalAlignment =
+        dtExactCast(block.verticalAlignment.rawValue).flatMap {
+          NSTextBlock.VerticalAlignment(rawValue: $0)
+        } ?? .topAlignment
     }
 
     private static func copyProperties(from nsBlock: NSTextBlock, to block: TextBlock) {
       for dimension in allDimensions {
-        let nsDimension = NSTextBlock.Dimension(rawValue: numericCast(dimension.rawValue))!
-        let type = TextBlock.ValueType(
-          rawValue: numericCast(nsBlock.valueType(for: nsDimension).rawValue))!
+        guard
+          let nsDimension = dtExactCast(dimension.rawValue).flatMap({
+            NSTextBlock.Dimension(rawValue: $0)
+          })
+        else { continue }
+        let type =
+          dtExactCast(nsBlock.valueType(for: nsDimension).rawValue).flatMap {
+            TextBlock.ValueType(rawValue: $0)
+          } ?? .absoluteValueType
         block.setValue(nsBlock.value(for: nsDimension), type: type, for: dimension)
       }
 
       for layer in allLayers {
-        let nsLayer = NSTextBlock.Layer(rawValue: numericCast(layer.rawValue))!
+        guard
+          let nsLayer = dtExactCast(layer.rawValue).flatMap({ NSTextBlock.Layer(rawValue: $0) })
+        else { continue }
 
         for edge in allEdges {
-          let type = TextBlock.ValueType(
-            rawValue: numericCast(nsBlock.dt_widthValueType(for: nsLayer, edge: edge).rawValue))!
+          let type =
+            dtExactCast(nsBlock.dt_widthValueType(for: nsLayer, edge: edge).rawValue).flatMap {
+              TextBlock.ValueType(rawValue: $0)
+            } ?? .absoluteValueType
           block.setWidth(nsBlock.dt_width(for: nsLayer, edge: edge), type: type, for: layer, edge: edge)
         }
       }
@@ -291,8 +328,9 @@
 
       block.backgroundColor = nsBlock.backgroundColor
       block.verticalAlignment =
-        TextBlock.VerticalAlignment(rawValue: numericCast(nsBlock.verticalAlignment.rawValue))
-        ?? .topAlignment
+        dtExactCast(nsBlock.verticalAlignment.rawValue).flatMap {
+          TextBlock.VerticalAlignment(rawValue: $0)
+        } ?? .topAlignment
     }
   }
 
@@ -309,7 +347,8 @@
       edge: CGRectEdge
     ) {
       #if canImport(AppKit) && !targetEnvironment(macCatalyst)
-        setWidth(width, type: type, for: layer, edge: NSRectEdge(rawValue: UInt(edge.rawValue))!)
+        guard let nsEdge = NSRectEdge(rawValue: UInt(edge.rawValue)) else { return }
+        setWidth(width, type: type, for: layer, edge: nsEdge)
       #else
         setWidth(width, type: type, for: layer, rectEdge: edge)
       #endif
@@ -317,7 +356,8 @@
 
     fileprivate func dt_width(for layer: NSTextBlock.Layer, edge: CGRectEdge) -> CGFloat {
       #if canImport(AppKit) && !targetEnvironment(macCatalyst)
-        return width(for: layer, edge: NSRectEdge(rawValue: UInt(edge.rawValue))!)
+        guard let nsEdge = NSRectEdge(rawValue: UInt(edge.rawValue)) else { return 0 }
+        return width(for: layer, edge: nsEdge)
       #else
         return width(for: layer, rectEdge: edge)
       #endif
@@ -327,7 +367,10 @@
       -> NSTextBlock.ValueType
     {
       #if canImport(AppKit) && !targetEnvironment(macCatalyst)
-        return widthValueType(for: layer, edge: NSRectEdge(rawValue: UInt(edge.rawValue))!)
+        guard let nsEdge = NSRectEdge(rawValue: UInt(edge.rawValue)) else {
+          return .absoluteValueType
+        }
+        return widthValueType(for: layer, edge: nsEdge)
       #else
         return widthValueType(for: layer, rectEdge: edge)
       #endif
@@ -335,7 +378,8 @@
 
     fileprivate func dt_setBorderColor(_ color: DTColor?, edge: CGRectEdge) {
       #if canImport(AppKit) && !targetEnvironment(macCatalyst)
-        setBorderColor(color, for: NSRectEdge(rawValue: UInt(edge.rawValue))!)
+        guard let nsEdge = NSRectEdge(rawValue: UInt(edge.rawValue)) else { return }
+        setBorderColor(color, for: nsEdge)
       #else
         setBorderColor(color, rectEdge: edge)
       #endif
@@ -343,7 +387,8 @@
 
     fileprivate func dt_borderColor(edge: CGRectEdge) -> DTColor? {
       #if canImport(AppKit) && !targetEnvironment(macCatalyst)
-        return borderColor(for: NSRectEdge(rawValue: UInt(edge.rawValue))!)
+        guard let nsEdge = NSRectEdge(rawValue: UInt(edge.rawValue)) else { return nil }
+        return borderColor(for: nsEdge)
       #else
         return borderColor(for: edge)
       #endif

@@ -34,11 +34,17 @@ internal actor BuilderState {
   // Config (set once before parsing)
   var textScale: CGFloat = 1.0
   var defaultLinkColor: PlatformColor?
-  var globalStyleSheet: CSSStylesheet!
+  // Non-optional with safe placeholders (they were implicitly unwrapped and trapped if
+  // read before `configure(...)`); `configure(...)` replaces all of them.
+  var globalStyleSheet = CSSStylesheet(styleBlock: nil)
   var baseURL: URL?
-  var defaultFontDescriptor: CoreTextFontDescriptor!
-  var defaultParagraphStyle: CoreTextParagraphStyle!
-  var defaultTag: HTMLElement!
+  var defaultFontDescriptor: CoreTextFontDescriptor = {
+    let descriptor = CoreTextFontDescriptor()
+    descriptor.pointSize = 12
+    return descriptor
+  }()
+  var defaultParagraphStyle = CoreTextParagraphStyle.defaultParagraphStyle()
+  var defaultTag = HTMLElement(name: "default", attributes: nil)
   var shouldProcessCustomHTMLAttributes = false
   var ignoreInlineStyles = false
   var preserveDocumentTrailingSpaces = false
@@ -80,13 +86,15 @@ internal actor BuilderState {
     if let scaleValue = options[NSTextSizeMultiplierDocumentOption] as? Double {
       textScale = CGFloat(scaleValue)
     }
-    if textScale == 0 { textScale = 1.0 }
+    if textScale == 0 || !textScale.isFinite { textScale = 1.0 }
 
     // Base URL
     baseURL = options[NSBaseURLDocumentOption] as? URL
 
     // Global stylesheet
-    globalStyleSheet = CSSStylesheet.defaultStyleSheet().copy() as? CSSStylesheet
+    globalStyleSheet =
+      (CSSStylesheet.defaultStyleSheet().copy() as? CSSStylesheet)
+      ?? CSSStylesheet(stylesheet: CSSStylesheet.defaultStyleSheet())
 
     if let customSheet = options[DTDefaultStyleSheet] as? CSSStylesheet {
       globalStyleSheet.mergeStylesheet(customSheet)
@@ -103,7 +111,7 @@ internal actor BuilderState {
     } else {
       defaultFontDescriptor = CoreTextFontDescriptor()
 
-      if let sizeNum = options[DTDefaultFontSize] as? Double {
+      if let sizeNum = options[DTDefaultFontSize] as? Double, sizeNum.isFinite {
         defaultFontSize = CGFloat(sizeNum)
       }
       defaultFontDescriptor.pointSize = defaultFontSize * textScale
@@ -152,7 +160,9 @@ internal actor BuilderState {
       defaultParagraphStyle.lineHeightMultiple = CGFloat(lh)
     }
     if let align = options[DTDefaultTextAlignment] as? Int {
-      defaultParagraphStyle.alignment = CTTextAlignment(rawValue: UInt8(align)) ?? .natural
+      // UInt8(_:) traps on a negative or > 255 value
+      defaultParagraphStyle.alignment =
+        UInt8(exactly: align).flatMap { CTTextAlignment(rawValue: $0) } ?? .natural
     }
     if let fi = options[DTDefaultFirstLineHeadIndent] as? Int {
       defaultParagraphStyle.firstLineHeadIndent = CGFloat(fi)
@@ -392,6 +402,15 @@ internal actor BuilderState {
   private func handleEndElement(_ elementName: String) {
     guard !ignoreParseEvents else { return }
 
+    // Find the open element this end tag closes. With none (a stray end tag) the old
+    // walk-up loop spun forever on nil (nil != elementName); ignore the event instead,
+    // before any end handling or flushing happens for an element it does not close.
+    var matchingTag = currentTag
+    while let candidate = matchingTag, candidate.name != elementName {
+      matchingTag = candidate.parentElement()
+    }
+    guard let matchedTag = matchingTag else { return }
+
     // Tag-specific end handling
     if let tag = currentTag {
       applyTagEndHandler(elementName, tag: tag)
@@ -408,10 +427,8 @@ internal actor BuilderState {
       }
     }
 
-    // Walk up to find matching element
-    while currentTag?.name != elementName {
-      currentTag = currentTag?.parentElement()
-    }
+    // Walk up to the matching element (found above)
+    currentTag = matchedTag
 
     // Closing root node — ignore everything afterwards
     if currentTag === rootNode {

@@ -19,14 +19,23 @@ import Foundation
       return frameDuration
     }
 
+    // Int(_:) traps on NaN / infinity / out-of-range values read from the file's metadata.
+    func hundredths(_ seconds: Float) -> Int? {
+      let value = seconds * 100
+      guard value.isFinite else { return nil }
+      return Int(max(min(value, 6000), -1))
+    }
+
     if let unclampedDelay = gifProperties[kCGImagePropertyGIFUnclampedDelayTime as String]
       as? NSNumber
     {
-      frameDuration = Int(unclampedDelay.floatValue * 100)
+      frameDuration = hundredths(unclampedDelay.floatValue) ?? 10
     } else if let delay = gifProperties[kCGImagePropertyGIFDelayTime as String] as? NSNumber {
-      frameDuration = Int(delay.floatValue * 100)
+      frameDuration = hundredths(delay.floatValue) ?? 10
     }
 
+    // >= 1 keeps the % in _dtGCD away from zero; the 6000 (60 s) cap above bounds the
+    // per-frame repeat count so a hostile delay cannot allocate billions of frames.
     if frameDuration < 1 { frameDuration = 10 }
     return frameDuration
   }
@@ -172,9 +181,12 @@ open class ImageTextAttachment: TextAttachment, TextAttachmentDrawing, TextAttac
 
                 if scale >= 2.0 && scale <= 5.0 {
                   #if canImport(UIKit)
-                    decodedImage = DTImage(
-                      cgImage: currentImage.cgImage!, scale: scale,
-                      orientation: currentImage.imageOrientation)
+                    // cgImage is nil for a CIImage-backed image; keep the decoded image then.
+                    if let cgImage = currentImage.cgImage {
+                      decodedImage = DTImage(
+                        cgImage: cgImage, scale: scale,
+                        orientation: currentImage.imageOrientation)
+                    }
                   #else
                     currentImage.size = sizeAccordingToStyle
                   #endif

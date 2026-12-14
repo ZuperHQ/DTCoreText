@@ -127,8 +127,9 @@ open class TextAttachment: NSTextAttachment {
     contentURL = coder.decodeObject(forKey: "contentURL") as? URL
     attributes = coder.decodeObject(forKey: "attributes") as? [String: String]
     verticalAlignment =
-      TextAttachmentVerticalAlignment(
-        rawValue: UInt(coder.decodeInteger(forKey: "verticalAlignment"))) ?? .baseline
+      UInt(exactly: coder.decodeInteger(forKey: "verticalAlignment")).flatMap {
+        TextAttachmentVerticalAlignment(rawValue: $0)
+      } ?? .baseline
   }
 
   public override init(data contentData: Data?, ofType uti: String?) {

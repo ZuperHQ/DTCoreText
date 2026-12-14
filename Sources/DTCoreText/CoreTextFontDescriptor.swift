@@ -64,7 +64,10 @@ struct FontRegistry: Sendable {
   // MARK: - Font Cache
 
   func cachedFont(forKey key: NSNumber) -> CTFont? {
-    fontCache.object(forKey: key) as! CTFont?
+    // only `cacheFont` writes here, but verify the CF type instead of an unchecked cast
+    guard let object = fontCache.object(forKey: key), CFGetTypeID(object) == CTFontGetTypeID()
+    else { return nil }
+    return unsafeDowncast(object, to: CTFont.self)
   }
 
   func cacheFont(_ font: CTFont, forKey key: NSNumber) {
@@ -132,7 +135,11 @@ open class CoreTextFontDescriptor: NSObject, NSCopying, NSCoding {
 
   @objc public var pointSize: CGFloat {
     get { return _pointSize }
-    set { _pointSize = round(newValue) }
+    set {
+      // NaN / infinity would trap later in `hash` (Int conversion); keep the previous size
+      guard newValue.isFinite else { return }
+      _pointSize = round(newValue)
+    }
   }
   private var _pointSize: CGFloat = 0
 
@@ -250,7 +257,10 @@ open class CoreTextFontDescriptor: NSObject, NSCopying, NSCoding {
     }
 
     if let pointNum = attributes[kCTFontSizeAttribute as String] as? NSNumber {
-      _pointSize = CGFloat(pointNum.floatValue)
+      let size = CGFloat(pointNum.floatValue)
+      if size.isFinite {
+        _pointSize = size
+      }
     }
 
     if let family = attributes[kCTFontFamilyNameAttribute as String] as? String {
@@ -513,7 +523,9 @@ open class CoreTextFontDescriptor: NSObject, NSCopying, NSCoding {
 
   open override var hash: Int {
     var calcHash = 7
-    calcHash = calcHash &* 31 &+ Int(_pointSize)
+    // Int(_:) traps on NaN, infinity and values beyond Int's range
+    let pointSizeHash = abs(_pointSize) < 1e15 ? Int(_pointSize) : 0
+    calcHash = calcHash &* 31 &+ pointSizeHash
     calcHash = calcHash &* 31 &+ Int(stylisticClass.rawValue | _stylisticTraits.rawValue)
     calcHash = calcHash &* 31 &+ (fontName?.hashValue ?? 0)
     calcHash = calcHash &* 31 &+ (fontFamily?.hashValue ?? 0)
@@ -750,7 +762,7 @@ open class CoreTextFontDescriptor: NSObject, NSCopying, NSCoding {
     if useFastFontCreation
       && ((fontName != nil && !(fontName?.hasPrefix(".") ?? false)) || overrideName != nil)
     {
-      let usedName = overrideName ?? fontName!
+      let usedName = overrideName ?? fontName ?? ""
       matchingFont = CTFontCreateWithName(usedName as CFString, _pointSize, nil)
     } else {
       // we need to search for a suitable font
@@ -784,8 +796,8 @@ open class CoreTextFontDescriptor: NSObject, NSCopying, NSCoding {
             searchingFontDescriptor!, mandatoryAttributes)
         } else {
           for i in 0..<count {
-            let currentFD = unsafeBitCast(
-              CFArrayGetValueAtIndex(descriptors, i), to: CTFontDescriptor.self)
+            guard let rawFD = CFArrayGetValueAtIndex(descriptors, i) else { continue }
+            let currentFD = unsafeBitCast(rawFD, to: CTFontDescriptor.self)
             if let traits = CTFontDescriptorCopyAttribute(currentFD, kCTFontTraitsAttribute)
               as? [String: Any]
             {
@@ -830,8 +842,8 @@ open class CoreTextFontDescriptor: NSObject, NSCopying, NSCoding {
               searchingFontDescriptor!, mandatoryAttributes)
           } else {
             for i in 0..<count {
-              let currentFD = unsafeBitCast(
-                CFArrayGetValueAtIndex(descriptors, i), to: CTFontDescriptor.self)
+              guard let rawFD = CFArrayGetValueAtIndex(descriptors, i) else { continue }
+              let currentFD = unsafeBitCast(rawFD, to: CTFontDescriptor.self)
               if let traits = CTFontDescriptorCopyAttribute(currentFD, kCTFontTraitsAttribute)
                 as? [String: Any]
               {

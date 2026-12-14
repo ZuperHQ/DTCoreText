@@ -50,6 +50,15 @@ extension Scanner {
     while !isAtEnd && scanString(";") == nil && scanString("'';") == nil
       && scanString("\"\";") == nil
     {
+      let iterationStartIndex = currentIndex
+
+      defer {
+        // never spin on a character none of the branches below consume (would hang)
+        if currentIndex == iterationStartIndex, currentIndex < string.endIndex {
+          currentIndex = string.index(after: currentIndex)
+        }
+      }
+
       // skip whitespace
       _ = scanCharacters(from: whiteCharacterSet)
 
@@ -170,9 +179,9 @@ extension Scanner {
     } else if scanString("rgb") != nil {
       if scanUpToString(")") != nil {
         let str = self.string
-        let afterRGB = str.index(after: currentIndex)
-        if afterRGB <= str.endIndex {
-          currentIndex = afterRGB
+        // an unterminated "rgb(1,2,3" scans to the end; index(after: endIndex) traps
+        if currentIndex < str.endIndex {
+          currentIndex = str.index(after: currentIndex)
         }
         colorName = String(str[indexBefore..<currentIndex])
           .trimmingCharacters(in: .whitespacesAndNewlines)

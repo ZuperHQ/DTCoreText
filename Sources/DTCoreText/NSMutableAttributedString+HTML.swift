@@ -52,7 +52,12 @@ extension NSMutableAttributedString {
       enumerateAttribute(paragraphKey, in: range, options: []) { psValue, psRange, _ in
         let mps: NSMutableParagraphStyle
         if let existing = psValue as? NSParagraphStyle {
-          mps = existing.mutableCopy() as! NSMutableParagraphStyle
+          if let copied = existing.mutableCopy() as? NSMutableParagraphStyle {
+            mps = copied
+          } else {
+            mps = NSMutableParagraphStyle()
+            mps.setParagraphStyle(existing)
+          }
         } else {
           mps = NSMutableParagraphStyle()
         }
@@ -139,7 +144,12 @@ extension NSMutableAttributedString {
   public func dtct_appendEndOfParagraph() {
     let length = self.length
 
-    assert(length > 0, "Cannot append end of paragraph to empty string")
+    // 1.6.28 only NSAssert-ed here (compiled out in release) and then raised NSRangeException
+    // on attributesAtIndex:-1. Append a plain newline instead.
+    guard length > 0 else {
+      self.append(NSAttributedString(string: "\n"))
+      return
+    }
 
     let attributes = self.attributes(at: length - 1, effectiveRange: nil)
 
@@ -180,7 +190,9 @@ extension NSMutableAttributedString {
 
     self.beginEditing()
 
-    let indexesToSet = NSMutableIndexSet(indexesIn: range)
+    // safeRange, not range: an out-of-bounds / NSNotFound range must not reach NSIndexSet.
+    // Only indexes inside safeRange are ever enumerated below, so valid input is unchanged.
+    let indexesToSet = NSMutableIndexSet(indexesIn: safeRange)
 
     self.enumerateAttribute(customKey, in: safeRange, options: []) {
       dictionary, effectiveRange, _ in
@@ -195,10 +207,10 @@ extension NSMutableAttributedString {
       self.enumerateAttribute(customKey, in: indexRange, options: []) {
         dictionary, effectiveRange, _ in
         if let dict = dictionary as? NSDictionary {
-          let mutableDict = dict.mutableCopy() as! NSMutableDictionary
+          let mutableDict = NSMutableDictionary(dictionary: dict)
           mutableDict[name] = value
           self.addAttribute(
-            customKey, value: mutableDict.copy() as! NSDictionary, range: effectiveRange)
+            customKey, value: NSDictionary(dictionary: mutableDict), range: effectiveRange)
         } else {
           let newDict: NSDictionary = [name: value]
           self.addAttribute(customKey, value: newDict, range: effectiveRange)
@@ -221,12 +233,12 @@ extension NSMutableAttributedString {
       guard let dict = dictionary as? NSDictionary else { return }
 
       if dict[name] != nil {
-        let mutableDict = dict.mutableCopy() as! NSMutableDictionary
+        let mutableDict = NSMutableDictionary(dictionary: dict)
         mutableDict.removeObject(forKey: name)
 
         if mutableDict.count > 0 {
           self.addAttribute(
-            customKey, value: mutableDict.copy() as! NSDictionary, range: effectiveRange)
+            customKey, value: NSDictionary(dictionary: mutableDict), range: effectiveRange)
         } else {
           self.removeAttribute(customKey, range: effectiveRange)
         }

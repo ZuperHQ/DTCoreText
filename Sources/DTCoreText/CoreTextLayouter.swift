@@ -49,9 +49,10 @@ open class CoreTextLayouter: NSObject {
     guard frame.size.width > 0 && frame.size.height > 0 else { return nil }
 
     if shouldCacheLayoutFrames {
-      cacheKey = "\(_attributedString?.hash ?? 0)-\(frame)-\(range)" as NSString
+      let key = "\(_attributedString?.hash ?? 0)-\(frame)-\(range)" as NSString
+      cacheKey = key
 
-      if let cachedLayoutFrame = _layoutFrameCache?.object(forKey: cacheKey!) {
+      if let cachedLayoutFrame = _layoutFrameCache?.object(forKey: key) {
         return cachedLayoutFrame
       }
     }

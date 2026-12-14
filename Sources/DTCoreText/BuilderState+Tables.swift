@@ -58,6 +58,12 @@ internal final class TableBuildContext {
 
 extension BuilderState {
 
+  /// Upper bounds for span attributes, as browsers clamp them (HTML: colspan/span ≤ 1000,
+  /// rowspan ≤ 65534). Without them `colspan="99999999999"` loops for ages or allocates
+  /// without bound, and `Int.max` overflows `column + columnSpan` (trap).
+  private static let maximumColumnSpan = 1000
+  private static let maximumRowSpan = 65534
+
   private static let cssBorderStyleKeywords: Set<String> = [
     "none", "hidden", "dotted", "dashed", "solid", "double", "groove", "ridge", "inset", "outset",
   ]
@@ -88,8 +94,9 @@ extension BuilderState {
     // border attribute: N pt border on the table itself plus a 1 pt border on each cell
     var impliedCellBorderWidth: CGFloat = 0
     if let borderString = tag.attributeForKey("border") {
+      // Double("inf") / Double("nan") parse; keep non-finite widths out of the table
       let borderWidth = CGFloat(Double(borderString) ?? 1)
-      if borderWidth > 0 {
+      if borderWidth > 0 && borderWidth.isFinite {
         table.setWidth(borderWidth, type: .absoluteValueType, for: .border)
         impliedCellBorderWidth = 1
       }
@@ -131,7 +138,7 @@ extension BuilderState {
     context.impliedCellBorderWidth = impliedCellBorderWidth
 
     if let cellPaddingString = tag.attributeForKey("cellpadding"),
-      let cellPadding = Double(cellPaddingString)
+      let cellPadding = Double(cellPaddingString), cellPadding.isFinite
     {
       context.cellPaddingAttribute = CGFloat(cellPadding)
     }
@@ -147,7 +154,7 @@ extension BuilderState {
       context.cellMarginHorizontal = spacing.horizontal / 2
       context.cellMarginVertical = spacing.vertical / 2
     } else if let cellSpacingString = tag.attributeForKey("cellspacing"),
-      let cellSpacing = Double(cellSpacingString)
+      let cellSpacing = Double(cellSpacingString), cellSpacing.isFinite
     {
       context.cellMarginHorizontal = CGFloat(cellSpacing) / 2
       context.cellMarginVertical = CGFloat(cellSpacing) / 2
@@ -191,7 +198,7 @@ extension BuilderState {
   func handleTableColumnStart(_ tag: HTMLElement) {
     guard let context = tableStack.last else { return }
 
-    let span = max(Int(tag.attributeForKey("span") ?? "") ?? 1, 1)
+    let span = min(max(Int(tag.attributeForKey("span") ?? "") ?? 1, 1), Self.maximumColumnSpan)
     let width = tag.attributeForKey("width") ?? ""
 
     for _ in 0..<span {
@@ -216,8 +223,9 @@ extension BuilderState {
       column += 1
     }
 
-    let columnSpan = max(Int(tag.attributeForKey("colspan") ?? "") ?? 1, 1)
-    let rowSpan = max(Int(tag.attributeForKey("rowspan") ?? "") ?? 1, 1)
+    let columnSpan = min(
+      max(Int(tag.attributeForKey("colspan") ?? "") ?? 1, 1), Self.maximumColumnSpan)
+    let rowSpan = min(max(Int(tag.attributeForKey("rowspan") ?? "") ?? 1, 1), Self.maximumRowSpan)
 
     let cell = TextTableBlock(
       table: context.table,
@@ -395,7 +403,9 @@ extension BuilderState {
     guard !trimmed.isEmpty else { return }
 
     if trimmed.hasSuffix("%") {
-      if let percentage = Double(trimmed.dropLast().trimmingCharacters(in: .whitespaces)) {
+      if let percentage = Double(trimmed.dropLast().trimmingCharacters(in: .whitespaces)),
+        percentage.isFinite
+      {
         block.setValue(CGFloat(percentage), type: .percentageValueType, for: dimension)
       }
       return

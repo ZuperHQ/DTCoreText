@@ -10,6 +10,12 @@ extension NSNumber {
     var n = self.intValue
     var result = ""
 
+    // An untrusted <ol start="..."> can be huge; the loop below would emit n/1000 "M"s
+    // (hang / out of memory). Above the cap, fall back to the decimal number.
+    if n > 100_000 {
+      return "\(n)"
+    }
+
     for i in 0..<romanValues.count {
       while n >= romanValues[i] {
         n -= romanValues[i]

@@ -14,6 +14,13 @@ import Foundation
   import AppKit
 #endif
 
+/// Returns `value` when it is finite, otherwise `fallback`. Used to keep NaN / infinity
+/// parsed from untrusted HTML or CSS (e.g. `width="nan"`, a 400-digit number) out of
+/// sizes, where a later `Int(...)` conversion would trap.
+internal func DTFiniteOr(_ value: CGFloat, _ fallback: CGFloat = 0) -> CGFloat {
+  return value.isFinite ? value : fallback
+}
+
 /// Converts an NSLineBreakMode into CoreText line truncation type
 public func DTCTLineTruncationTypeFromNSLineBreakMode(_ lineBreakMode: NSLineBreakMode)
   -> CTLineTruncationType

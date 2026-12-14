@@ -147,7 +147,8 @@ open class CoreTextGlyphRun: NSObject {
     let ctm = context.ctm
     var contentScale = max(ctm.a, -ctm.d)
 
-    if contentScale < 1 || contentScale > 2 {
+    // written so a NaN scale (degenerate CTM) also falls back to 2
+    if !(contentScale >= 1 && contentScale <= 2) {
       contentScale = 2
     }
 
@@ -208,7 +209,7 @@ open class CoreTextGlyphRun: NSObject {
 
         let usedFont = _attributes?[
           NSAttributedString.Key(rawValue: kCTFontAttributeName as String)]
-        let ctFont = usedFont as! CTFont?
+        let ctFont = dtLayoutCTFont(usedFont)
 
         var fontUnderlineThickness: CGFloat
         if let ctFont = ctFont {
@@ -231,7 +232,7 @@ open class CoreTextGlyphRun: NSObject {
               adjustedBounds.origin.y + self.frame.size.height / 2.0 + 1, contentScale)
           }
 
-          if Int(usedUnderlineThickness / smallestPixelWidth) % 2 != 0 {
+          if _isOddPixelCount(usedUnderlineThickness / smallestPixelWidth) {
             y += smallestPixelWidth / 2.0
           }
 
@@ -246,7 +247,7 @@ open class CoreTextGlyphRun: NSObject {
           var y = DTRoundWithContentScale(
             line.baselineOrigin.y + underlinePosition - fontUnderlineThickness / 2.0, contentScale)
 
-          if Int(usedUnderlineThickness / smallestPixelWidth) % 2 != 0 {
+          if _isOddPixelCount(usedUnderlineThickness / smallestPixelWidth) {
             y += smallestPixelWidth / 2.0
           }
 
@@ -271,8 +272,9 @@ open class CoreTextGlyphRun: NSObject {
   /// Creates a CGPath containing the shapes of all glyphs in the receiver.
   @objc open func newPathWithGlyphs() -> CGPath? {
     guard
-      let font = (self.attributes as? [NSAttributedString.Key: Any])?[
-        NSAttributedString.Key(rawValue: kCTFontAttributeName as String)] as! CTFont?
+      let font = dtLayoutCTFont(
+        (self.attributes as? [NSAttributedString.Key: Any])?[
+          NSAttributedString.Key(rawValue: kCTFontAttributeName as String)])
     else {
       NSLog("CTFont missing on %@", self)
       return nil
@@ -284,7 +286,7 @@ open class CoreTextGlyphRun: NSObject {
 
     let mutablePath = CGMutablePath()
 
-    for i in 0..<CTRunGetGlyphCount(_run) {
+    for i in 0..<max(CTRunGetGlyphCount(_run), 0) {
       let glyph = glyphs[i]
       let position = positions[i]
 
@@ -323,7 +325,7 @@ open class CoreTextGlyphRun: NSObject {
       _glyphPositionPoints = CTRunGetPositionsPtr(_run)
     }
 
-    guard let glyphPositionPoints = _glyphPositionPoints, index < numberOfGlyphs else {
+    guard let glyphPositionPoints = _glyphPositionPoints, index >= 0, index < numberOfGlyphs else {
       return .null
     }
 
@@ -353,8 +355,9 @@ open class CoreTextGlyphRun: NSObject {
         array.append(NSNumber(value: indices[i]))
       }
       _stringIndices = array
+      return array
     }
-    return _stringIndices!
+    return _stringIndices ?? []
   }
 
   /// Bounds of an image encompassing the entire run.
@@ -427,10 +430,11 @@ open class CoreTextGlyphRun: NSObject {
 
   /// The Core Text attributes that are shared by all glyphs of the receiver.
   @objc open var attributes: NSDictionary {
-    if _attributes == nil {
-      _attributes = CTRunGetAttributes(_run) as NSDictionary
-    }
-    return _attributes!
+    // `_attributes` is weak: return a strong local rather than force-unwrapping it
+    if let attributes = _attributes { return attributes }
+    let attributes = CTRunGetAttributes(_run) as NSDictionary
+    _attributes = attributes
+    return attributes
   }
 
   /// The text attachment of the receiver, or nil if there is none.
@@ -497,6 +501,13 @@ open class CoreTextGlyphRun: NSObject {
     let status = CTRunGetStatus(_run)
     return status.contains(.rightToLeft)
   }
+}
+
+/// Whether a stroke `pixels` device pixels thick has an odd pixel count, as
+/// `Int(pixels) % 2 != 0` did — without trapping on NaN, infinity or huge values.
+private func _isOddPixelCount(_ pixels: CGFloat) -> Bool {
+  guard pixels.isFinite, abs(pixels) < 1_000_000 else { return false }
+  return Int(pixels) % 2 != 0
 }
 
 // Helper: check if DTCoreTextDrawsUnderlinesWithGlyphs is available

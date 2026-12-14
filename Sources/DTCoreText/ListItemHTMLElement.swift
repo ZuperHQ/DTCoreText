@@ -66,17 +66,21 @@ open class ListItemHTMLElement: HTMLElement {
   // creates an attributed list prefix
   private func _listPrefix() -> NSAttributedString? {
     let paragraphStyle = CoreTextParagraphStyle.paragraphStyle(
-      withNSParagraphStyle: (attributesForAttributedStringRepresentation()
-        as! [NSAttributedString.Key: Any])[.paragraphStyle] as? NSParagraphStyle)
+      withNSParagraphStyle: ((attributesForAttributedStringRepresentation()
+        as? [NSAttributedString.Key: Any])?[.paragraphStyle]) as? NSParagraphStyle)
 
     let fontDescriptor =
-      (attributesForAttributedStringRepresentation() as! [NSAttributedString.Key: Any])
+      ((attributesForAttributedStringRepresentation() as? [NSAttributedString.Key: Any]) ?? [:])
       .dtct_fontDescriptor()
 
     var effectiveList = self.paragraphStyle.textLists?.last as? DTTextList
     let listRoot = self.parentElement()
-    let listCounter =
-      _indexOfListItemInListRoot(listRoot!) + Int(effectiveList?.startingItemNumber ?? 1)
+    // an orphan <li> (no parent) counts as the first item, as messaging nil did in 1.6.28;
+    // the overflow-checked add keeps a huge start value from trapping
+    let listIndex = listRoot.map { _indexOfListItemInListRoot($0) } ?? 0
+    let startingItemNumber = Int(effectiveList?.startingItemNumber ?? 1)
+    let (summedCounter, didOverflow) = listIndex.addingReportingOverflow(startingItemNumber)
+    let listCounter = didOverflow ? startingItemNumber : summedCounter
 
     // make a temporary version of self that has same font attributes as list root
     let tmpCopy = ListItemHTMLElement(name: "", attributes: nil)
@@ -96,7 +100,8 @@ open class ListItemHTMLElement: HTMLElement {
     }
 
     let attributes =
-      tmpCopy.attributesForAttributedStringRepresentation() as! [NSAttributedString.Key: Any]
+      (tmpCopy.attributesForAttributedStringRepresentation() as? [NSAttributedString.Key: Any])
+      ?? [:]
 
     // modify paragraph style
     let ps = paragraphStyle
@@ -187,7 +192,7 @@ open class ListItemHTMLElement: HTMLElement {
       attachment.image = image
       attachment.displaySize = image.size
 
-      let mutableNewAttributes = newAttributes.mutableCopy() as! NSMutableDictionary
+      let mutableNewAttributes = NSMutableDictionary(dictionary: newAttributes)
 
       #if canImport(UIKit)
         // need run delegate for sizing
@@ -200,14 +205,14 @@ open class ListItemHTMLElement: HTMLElement {
       // add attachment
       mutableNewAttributes[NSAttributedString.Key.attachment] = attachment
 
-      if effectiveList.position == .inside {
+      let attachmentRange =
+        effectiveList.position == .inside
+        ? NSRange(location: 2, length: 1) : NSRange(location: 1, length: 1)
+
+      // setAttributes raises NSRangeException past the end of the prefix
+      if NSMaxRange(attachmentRange) <= tmpStr.length {
         tmpStr.setAttributes(
-          mutableNewAttributes as? [NSAttributedString.Key: Any],
-          range: NSRange(location: 2, length: 1))
-      } else {
-        tmpStr.setAttributes(
-          mutableNewAttributes as? [NSAttributedString.Key: Any],
-          range: NSRange(location: 1, length: 1))
+          mutableNewAttributes as? [NSAttributedString.Key: Any], range: attachmentRange)
       }
     }
 
@@ -240,7 +245,8 @@ open class ListItemHTMLElement: HTMLElement {
       tmpString.append(listPrefix)
 
       // add NL if there is immediately another list prefix following
-      if let childrenString = childrenString {
+      // attribute(at: 0) raises on an empty string, e.g. <li style="display:inline"></li>
+      if let childrenString = childrenString, childrenString.length > 0 {
         let field =
           childrenString.attribute(
             NSAttributedString.Key(rawValue: DTFieldAttribute), at: 0, effectiveRange: nil)

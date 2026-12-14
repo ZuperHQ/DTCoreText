@@ -149,6 +149,13 @@ extension NSAttributedString {
     // get the range of all lists
     let totalRange = self.rangeOfTextList(outermostList, atIndex: location)
 
+    // substring(with:) raises on {NSNotFound, 0} or an out-of-bounds range.
+    guard totalRange.location != NSNotFound, totalRange.location >= 0,
+      NSMaxRange(totalRange) <= self.length
+    else {
+      return 0
+    }
+
     // get naked NSString
     let string = (self.string as NSString).substring(with: totalRange)
 
@@ -205,6 +212,10 @@ extension NSAttributedString {
     _ object: AnyObject, inArrayBehindAttribute attribute: String, at location: Int
   ) -> NSRange {
     let stringLength = self.length
+    // attribute(_:at:effectiveRange:) raises NSRangeException for an index outside the string.
+    guard location >= 0, location < stringLength else {
+      return NSRange(location: NSNotFound, length: 0)
+    }
     var searchIndex = location
 
     var totalRange = NSRange(location: NSNotFound, length: 0)
@@ -286,8 +297,7 @@ extension NSAttributedString {
   /// - Returns: The range of the given text block containing the location.
   @objc
   public func rangeOfTextBlock(_ textBlock: TextBlock, at location: Int) -> NSRange {
-    precondition(textBlock !== nil as AnyObject?, "textBlock must not be nil")
-
+    // 1.6.28 used NSParameterAssert (compiled out in release); a trap here is never acceptable.
     return _rangeOfObject(textBlock, inArrayBehindAttribute: DTTextBlocksAttribute, at: location)
   }
 
@@ -324,6 +334,11 @@ extension NSAttributedString {
     -> NSRange
   {
     var rangeSoFar = NSRange(location: 0, length: 0)
+
+    // attribute(_:at:effectiveRange:) raises NSRangeException for an index outside the string.
+    guard location >= 0, location < self.length else {
+      return NSRange(location: NSNotFound, length: 0)
+    }
 
     guard
       let foundURL = self.attribute(
@@ -378,7 +393,7 @@ extension NSAttributedString {
   /// - Returns: The range of the field. If there is no field at this location it returns `{NSNotFound, 0}`.
   @objc
   public func rangeOfField(at location: Int) -> NSRange {
-    if location < self.length {
+    if location >= 0, location < self.length {
       // get range of prefix
       var fieldRange = NSRange(location: 0, length: 0)
       let fieldAttribute =
@@ -433,8 +448,16 @@ extension NSAttributedString {
     var paragraphStyle: CoreTextParagraphStyle?
 
     if let paraStyle {
-      let ctParaStyle = unsafeDowncast(paraStyle, to: CTParagraphStyle.self)
-      paragraphStyle = CoreTextParagraphStyle(ctParagraphStyle: ctParaStyle)
+      // kCTParagraphStyleAttributeName is "NSParagraphStyle", the same key as NSAttributedString's
+      // .paragraphStyle, so the value is usually an NSParagraphStyle, not a CTParagraphStyle.
+      // Check the CF type before downcasting; never hand a non-CT object to CTParagraphStyle API.
+      if CFGetTypeID(paraStyle) == CTParagraphStyleGetTypeID() {
+        let ctParaStyle = unsafeDowncast(paraStyle, to: CTParagraphStyle.self)
+        paragraphStyle = CoreTextParagraphStyle(ctParagraphStyle: ctParaStyle)
+      } else {
+        paragraphStyle = CoreTextParagraphStyle.paragraphStyle(
+          withNSParagraphStyle: paraStyle as? NSParagraphStyle)
+      }
 
       paragraphStyle!.tabStops = nil
       paragraphStyle!.headIndent = listIndent
@@ -463,16 +486,23 @@ extension NSAttributedString {
       }
     }
 
-    if let fontRef {
+    // UIFont is toll-free bridged to CTFont, so a UIFont passes this check; anything else is skipped
+    // (1.6.28 also skipped the font when there was none).
+    if let fontRef, CFGetTypeID(fontRef) == CTFontGetTypeID() {
       let ctFont = unsafeDowncast(fontRef, to: CTFont.self)
       fontDescriptor = CoreTextFontDescriptor(ctFont: ctFont)
+    } else {
+      #if os(iOS) || os(tvOS)
+        if let uiFont = fontRef as? UIFont {
+          fontDescriptor = CoreTextFontDescriptor(ctFont: DTCTFontCreateWithUIFont(uiFont))
+        }
+      #endif
     }
 
     var newAttributes = [NSAttributedString.Key: Any]()
 
-    if let fontDescriptor {
+    if let fontDescriptor, let fontDesc = fontDescriptor.copy() as? CoreTextFontDescriptor {
       // make a font without italic or bold
-      let fontDesc = fontDescriptor.copy() as! CoreTextFontDescriptor
 
       fontDesc.boldTrait = false
       fontDesc.italicTrait = false
@@ -525,7 +555,7 @@ extension NSAttributedString {
     // add a marker so that we know that this is a field/prefix
     newAttributes[NSAttributedString.Key(rawValue: DTFieldAttribute)] = DTListPrefixField
 
-    let prefix = listStyle.formattedMarker(forItemNumber: Int(listCounter))
+    let prefix = listStyle.formattedMarker(forItemNumber: Int(clamping: listCounter))
 
     guard let prefix else {
       return nil

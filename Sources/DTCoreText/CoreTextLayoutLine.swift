@@ -186,7 +186,9 @@ open class CoreTextLayoutLine: NSObject {
 
   /// Determines the graphical offset for a given string index.
   @objc open func offset(forStringIndex index: Int) -> CGFloat {
-    let adjustedIndex = index - stringLocationOffset
+    // an extreme index (e.g. Int.min) would overflow the subtraction
+    let (adjustedIndex, overflow) = index.subtractingReportingOverflow(stringLocationOffset)
+    if overflow { return 0 }
     return CGFloat(CTLineGetOffsetForStringIndex(_line, adjustedIndex, nil))
   }
 
@@ -238,8 +240,9 @@ open class CoreTextLayoutLine: NSObject {
     guard let runs = _glyphRuns as? [CoreTextGlyphRun] else { return }
 
     for oneRun in runs {
-      if let usedFont = (oneRun.attributes as? [NSAttributedString.Key: Any])?[
-        NSAttributedString.Key(rawValue: kCTFontAttributeName as String)] as! CTFont?
+      if let usedFont = dtLayoutCTFont(
+        (oneRun.attributes as? [NSAttributedString.Key: Any])?[
+          NSAttributedString.Key(rawValue: kCTFontAttributeName as String)])
       {
         maxOffset = max(maxOffset, abs(CTFontGetUnderlinePosition(usedFont)))
         maxFontSize = max(maxFontSize, CTFontGetSize(usedFont))
@@ -265,25 +268,22 @@ open class CoreTextLayoutLine: NSObject {
         for i in 0..<runCount {
           let oneRun = unsafeBitCast(CFArrayGetValueAtIndex(runs, i), to: CTRun.self)
 
-          var positions = CTRunGetPositionsPtr(oneRun)
-          var shouldFreePositions = false
-
-          if positions == nil {
-            let glyphCount = CTRunGetGlyphCount(oneRun)
-            shouldFreePositions = true
-            let positionsBuffer = UnsafeMutablePointer<CGPoint>.allocate(capacity: glyphCount)
-            CTRunGetPositions(oneRun, CFRangeMake(0, 0), positionsBuffer)
-            positions = UnsafePointer(positionsBuffer)
+          // only the first glyph's position is needed (the run's x offset). A run
+          // without glyphs has no position: offset 0 instead of reading positions[0]
+          // past an empty buffer (1.6.28 DTCoreTextLayoutLine.m:360-377 read it
+          // unchecked); the copy fallback reads just that one point, so nothing is
+          // allocated or freed.
+          var position = CGPoint.zero
+          if CTRunGetGlyphCount(oneRun) > 0 {
+            if let positions = CTRunGetPositionsPtr(oneRun) {
+              position = positions[0]
+            } else {
+              CTRunGetPositions(oneRun, CFRangeMake(0, 1), &position)
+            }
           }
 
-          let position = positions![0]
           let glyphRun = CoreTextGlyphRun(run: oneRun, layoutLine: self, offset: position.x)
           tmpArray.add(glyphRun)
-
-          if shouldFreePositions {
-            let mutable = UnsafeMutablePointer(mutating: positions!)
-            mutable.deallocate()
-          }
         }
 
         _glyphRuns = tmpArray

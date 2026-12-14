@@ -240,7 +240,7 @@ public class DTTextList: NSTextList {
     // shorthand — rebuild from scratch, preserving startingItemNumber
     if let shortHand = (styles["list-style"] as? String)?.lowercased() {
       if shortHand == "inherit" {
-        let c = self.copy() as! DTTextList
+        guard let c = self.copy() as? DTTextList else { return self }
         c.inheritStyle = true
         return c
       }
@@ -272,7 +272,7 @@ public class DTTextList: NSTextList {
     }
 
     // type unchanged — mutate a copy in place
-    let c = self.copy() as! DTTextList
+    guard let c = self.copy() as? DTTextList else { return self }
     if positionPresent {
       c.position = overrides.position
     }

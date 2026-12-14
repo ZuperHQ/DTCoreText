@@ -52,7 +52,8 @@ open class TextAttachmentHTMLElement: HTMLElement {
     _outputLock.lock()
     defer { _outputLock.unlock() }
 
-    let attributes = attributesForAttributedStringRepresentation() as! [NSAttributedString.Key: Any]
+    let attributes =
+      (attributesForAttributedStringRepresentation() as? [NSAttributedString.Key: Any]) ?? [:]
 
     // ignore text, use unicode object placeholder
     let tmpString = NSMutableAttributedString(
@@ -82,14 +83,15 @@ open class TextAttachmentHTMLElement: HTMLElement {
 
     if let widthString = widthString, widthString.count > 1, widthString.hasSuffix("%") {
       let scaleStr = String(widthString.dropLast())
-      let scale = CGFloat(Float(scaleStr) ?? 0) / 100.0
-      _size.width = _maxDisplaySize.width * scale
+      // Float("nan") / Float("1e999") parse to NaN / infinity
+      let scale = DTFiniteOr(CGFloat(Float(scaleStr) ?? 0)) / 100.0
+      _size.width = DTFiniteOr(_maxDisplaySize.width * scale)
     }
 
     if let heightString = heightString, heightString.count > 1, heightString.hasSuffix("%") {
       let scaleStr = String(heightString.dropLast())
-      let scale = CGFloat(Float(scaleStr) ?? 0) / 100.0
-      _size.height = _maxDisplaySize.height * scale
+      let scale = DTFiniteOr(CGFloat(Float(scaleStr) ?? 0)) / 100.0
+      _size.height = DTFiniteOr(_maxDisplaySize.height * scale)
     }
 
     // update the display size

@@ -4,8 +4,7 @@ import Foundation
 open class HorizontalRuleHTMLElement: HTMLElement {
 
   open override func attributesForAttributedStringRepresentation() -> NSDictionary {
-    let dict =
-      super.attributesForAttributedStringRepresentation().mutableCopy() as! NSMutableDictionary
+    let dict = NSMutableDictionary(dictionary: super.attributesForAttributedStringRepresentation())
     dict[NSAttributedString.Key(rawValue: DTHorizontalRuleStyleAttribute)] = NSNumber(value: true)
     return dict
   }
