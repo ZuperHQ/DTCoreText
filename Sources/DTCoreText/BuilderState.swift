@@ -243,7 +243,7 @@ internal actor BuilderState {
         newNode.shouldProcessCustomHTMLAttributes = true
       }
     } else {
-      assert(rootNode == nil, "Something went wrong, second root node found")
+      // A second root (HTML that reopens after the root closed) is ignored, as Release builds already did.
       if rootNode == nil {
         rootNode = newNode
         newNode.inheritAttributes(from: defaultTag)
@@ -495,10 +495,9 @@ internal actor BuilderState {
 
   private func handleFoundCharacters(_ string: String) {
     guard !ignoreParseEvents else { return }
-    guard let current = currentTag else {
-      assertionFailure("Cannot add text node without a current node")
-      return
-    }
+    // Text outside any element (for example after the root closed) is skipped. Upstream's assertionFailure here
+    // trapped Debug builds and the fuzz test on hostile HTML; Release already skipped it.
+    guard let current = currentTag else { return }
 
     if !current.preserveNewlines && string.isIgnorableWhitespace {
       if current.displayStyle != .inline && current.children.isEmpty {
