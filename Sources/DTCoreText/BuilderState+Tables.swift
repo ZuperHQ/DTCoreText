@@ -223,9 +223,14 @@ extension BuilderState {
       column += 1
     }
 
+    // clamp like browsers, then shrink so the cell ends inside the grid limit layout uses
+    // (a cell that starts past the limit keeps span 1, and layout shows that table as text)
     let columnSpan = min(
-      max(Int(tag.attributeForKey("colspan") ?? "") ?? 1, 1), Self.maximumColumnSpan)
-    let rowSpan = min(max(Int(tag.attributeForKey("rowspan") ?? "") ?? 1, 1), Self.maximumRowSpan)
+      max(Int(tag.attributeForKey("colspan") ?? "") ?? 1, 1), Self.maximumColumnSpan,
+      max(TextTableBlock.maximumGridColumns - column, 1))
+    let rowSpan = min(
+      max(Int(tag.attributeForKey("rowspan") ?? "") ?? 1, 1), Self.maximumRowSpan,
+      max(TextTableBlock.maximumGridRows - context.currentRowIndex, 1))
 
     let cell = TextTableBlock(
       table: context.table,

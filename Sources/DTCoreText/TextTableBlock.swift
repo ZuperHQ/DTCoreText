@@ -16,6 +16,14 @@ import Foundation
 @objc(DTTextTableBlock)
 public class TextTableBlock: TextBlock, @unchecked Sendable {
 
+  /// Zuper fork: the one grid limit shared by the HTML builder and table layout. A cell's
+  /// `startingColumn + columnSpan` stays ≤ `maximumGridColumns` and `startingRow + rowSpan`
+  /// ≤ `maximumGridRows`. The builder shrinks a span to fit; layout lays a table out as plain
+  /// text only when a cell is still outside (it starts past the limit, or came from the public
+  /// initializer / NSCoding with negative, zero or huge values).
+  static let maximumGridColumns = 100_000
+  static let maximumGridRows = 200_000
+
   /// The table that the cell belongs to.
   @objc public private(set) var table: TextTable
 

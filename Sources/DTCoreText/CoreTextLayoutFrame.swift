@@ -43,14 +43,27 @@ private func _dtParagraphStyleOrDefault(in string: NSAttributedString, at index:
 }
 
 /// Upper bounds for table cell geometry (start + span), so a cell can index the per-column and
-/// per-row arrays without overflow or a huge allocation. The builder clamps each span like
-/// browsers do (colspan ≤ 1000, rowspan ≤ 65534), so a cell can still start past column 0 with
-/// span 1000; these bounds sit well above anything the builder produces (IOS-5157: a 1000 total
-/// turned `<td>A</td><td colspan="5000">B</td>` into plain text). Only negative / zero values
-/// (public initializer, NSCoding) or absurd totals fall back to text. The rows × columns
-/// collapsed-border grid has its own 250 000-entry cap below.
-private let _dtMaxTableColumns = 100_000
-private let _dtMaxTableRows = 200_000
+/// per-row arrays without overflow or a huge allocation. They are the same limits the HTML
+/// builder shrinks spans to (``TextTableBlock/maximumGridColumns``), so builder output only
+/// falls back to text for a cell that starts past the limit (100 000 columns / 200 000 rows).
+/// Negative / zero values (public initializer, NSCoding) also fall back to text.
+private let _dtMaxTableColumns = TextTableBlock.maximumGridColumns
+private let _dtMaxTableRows = TextTableBlock.maximumGridRows
+
+/// Last-resort cap on the compressed collapsed-border grid (see `_layoutTable` step 6.5).
+/// Only hostile input reaches it; a normal table's compressed grid is about its cell count.
+private let _dtMaxCollapsedBorderGridEntries = 1_000_000
+
+/// The sorted, distinct grid lines where a cell starts or ends along one axis, plus 0 and
+/// `count`; each pair of neighbouring lines is one slot of the compressed collapsed-border grid.
+private func _dtGridEdges(_ spans: [(start: Int, span: Int)], count: Int) -> [Int] {
+  var edges: Set<Int> = [0, count]
+  for (start, span) in spans {
+    edges.insert(start)
+    edges.insert(min(start + span, count))
+  }
+  return edges.sorted()
+}
 
 /// Whether the cell's row/column geometry can be used to index the table grid.
 private func _dtIsUsableCellGeometry(_ cell: TextTableBlock) -> Bool {
@@ -2117,8 +2130,16 @@ extension CoreTextLayoutFrame {
     let gridLeft = originX + marginLeft + edgeLeft
     var cellLayouts = [CellLayout]()
 
+    // columnStarts[i] is the sum of the widths left of column i, added in the same order as
+    // `columnWidths[0..<i].reduce(0, +)` (same result), but once per table instead of once per
+    // cell, which was cells × columns for very wide tables
+    var columnStarts = [CGFloat](repeating: 0, count: columnCount + 1)
+    for column in 0..<columnCount {
+      columnStarts[column + 1] = columnStarts[column] + columnWidths[column]
+    }
+
     for (cellBlock, cellRange) in cells {
-      let columnX = gridLeft + columnWidths[0..<cellBlock.startingColumn].reduce(0, +)
+      let columnX = gridLeft + columnStarts[cellBlock.startingColumn]
       let spanEnd = min(cellBlock.startingColumn + cellBlock.columnSpan, columnCount)
       let spanWidth = columnWidths[cellBlock.startingColumn..<spanEnd].reduce(0, +)
 
@@ -2314,18 +2335,50 @@ extension CoreTextLayoutFrame {
     // 6.5 collapsed borders: each interior boundary keeps only the wider of the two
     // adjacent borders; on the perimeter the wider of the table border and the outer
     // cell borders wins — yielding a single-line grid
-    // the collapsed-border grid holds rowCount x columnCount entries; for an extreme
-    // rowspan/colspan it is skipped (borders are then drawn uncollapsed)
-    if table.collapsesBorders, rowCount * columnCount <= 250_000 {
+    //
+    // Zuper fork: the grid is compressed. Grid rows (columns) that no cell edge separates
+    // are covered by exactly the same cells, so each run of them becomes one grid slot. The
+    // set of adjacent cell pairs, and so every decision below, is the same as with the full
+    // rowCount × columnCount grid, but a huge rowspan/colspan no longer inflates it.
+    let collapses = table.collapsesBorders
+    let rowEdges =
+      collapses
+      ? _dtGridEdges(
+        cellLayouts.map { ($0.block.startingRow, $0.block.rowSpan) }, count: rowCount) : []
+    let columnEdges =
+      collapses
+      ? _dtGridEdges(
+        cellLayouts.map { ($0.block.startingColumn, $0.block.columnSpan) }, count: columnCount)
+      : []
+    let gridRowCount = max(rowEdges.count - 1, 0)
+    let gridColumnCount = max(columnEdges.count - 1, 0)
+
+    if collapses, gridRowCount > 0, gridColumnCount > 0,
+      gridRowCount <= _dtMaxCollapsedBorderGridEntries / gridColumnCount
+    {
+      let rowSlot = Dictionary(uniqueKeysWithValues: rowEdges.enumerated().map { ($1, $0) })
+      let columnSlot = Dictionary(
+        uniqueKeysWithValues: columnEdges.enumerated().map { ($1, $0) })
+      // the last edge is the full grid's row / column count
+      let fullRowCount = rowEdges[gridRowCount]
+      let fullColumnCount = columnEdges[gridColumnCount]
+      // from here on rows and columns are grid slots
+      let rowCount = gridRowCount
+      let columnCount = gridColumnCount
+
       var grid = [[Int?]](
         repeating: [Int?](repeating: nil, count: columnCount), count: rowCount)
 
       for (index, layout) in cellLayouts.enumerated() {
         let block = layout.block
-        for row in block.startingRow..<min(block.startingRow + block.rowSpan, rowCount) {
-          for column in block.startingColumn..<min(
-            block.startingColumn + block.columnSpan, columnCount)
-          {
+        guard let firstRow = rowSlot[block.startingRow],
+          let endRow = rowSlot[min(block.startingRow + block.rowSpan, fullRowCount)],
+          let firstColumn = columnSlot[block.startingColumn],
+          let endColumn = columnSlot[
+            min(block.startingColumn + block.columnSpan, fullColumnCount)]
+        else { continue }
+        for row in firstRow..<endRow {
+          for column in firstColumn..<endColumn {
             grid[row][column] = index
           }
         }
@@ -2967,5 +3020,21 @@ extension CoreTextLayoutFrame {
       }
       _frame.size.width = ceil(maxWidth)
     }
+  }
+}
+
+// MARK: - Zuper fork: test hooks
+
+extension CoreTextLayoutFrame {
+  /// The number of tables laid out as a grid (0 when a table fell back to plain text).
+  var _dtTableFrameCount: Int {
+    if _lines == nil { _buildLines() }
+    return _tablesInDrawOrder.count
+  }
+
+  /// The number of blocks that have at least one border edge suppressed by border collapsing.
+  var _dtSuppressedBorderBlockCount: Int {
+    if _lines == nil { _buildLines() }
+    return _suppressedBorderEdges.values.filter { $0 != 0 }.count
   }
 }

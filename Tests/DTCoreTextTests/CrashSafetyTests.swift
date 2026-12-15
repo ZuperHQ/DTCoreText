@@ -121,6 +121,48 @@ struct CrashSafetyTests {
 		_ = Self.layOut(attributed, width: width)
 	}
 
+	// MARK: - Tables at the grid limits (2.1.0-zuper.2 / zuper.3)
+
+	@Test("A table with a clamped colspan stays a table", arguments: [
+		// zuper.1 showed these as plain text ("A / B / C D") because start + span passed 1000
+		"<table><tr><td>A</td><td colspan=\"5000\">B</td></tr><tr><td>C</td><td>D</td></tr></table>",
+		"<table><tr><td colspan=\"0\" rowspan=\"-1\">A</td><td colspan=\"5000\">B</td></tr><tr><td>C</td><td>D</td></tr></table>",
+		// the last cell starts at column 99 001 and would end at 100 001, past the 100 000-column
+		// limit; the builder shrinks its span to 999 instead of the table turning into text
+		"<table><tr><td>A</td>" + String(repeating: "<td colspan=\"1000\">x</td>", count: 100) + "</tr></table>",
+	])
+	func clampedColspanStaysTable(html: String) throws {
+		let attributed = try #require(TestHelpers.attributedString(fromHTML: html))
+		let frame = try #require(Self.layOut(attributed, width: 393))
+		#expect(frame._dtTableFrameCount == 1, "the table must lay out as a grid, not as plain text")
+	}
+
+	@Test("Collapsed borders still collapse with a huge rowspan")
+	func collapsedBordersWithHugeRowspan() throws {
+		// zuper.1 skipped collapsing above 65534 × 4 grid entries, so every inner line drew twice
+		let cell = "style=\"border: 1px solid black\""
+		let html = "<table style=\"border-collapse: collapse\"><tr><td rowspan=\"65534\" \(cell)>A</td>"
+			+ "<td \(cell)>B</td><td \(cell)>C</td><td \(cell)>D</td></tr>"
+			+ "<tr><td \(cell)>E</td><td \(cell)>F</td><td \(cell)>G</td></tr></table>"
+		let attributed = try #require(TestHelpers.attributedString(fromHTML: html))
+		let frame = try #require(Self.layOut(attributed, width: 393))
+		#expect(frame._dtTableFrameCount == 1)
+		#expect(frame._dtSuppressedBorderBlockCount > 0, "shared inner borders must be drawn once")
+	}
+
+	@Test("A normal collapsed-border table collapses as before")
+	func collapsedBordersNormalTable() throws {
+		let cell = "style=\"border: 1px solid black\""
+		let row = "<tr>" + String(repeating: "<td \(cell)>x</td>", count: 3) + "</tr>"
+		let html = "<table style=\"border-collapse: collapse\">" + String(repeating: row, count: 3) + "</table>"
+		let attributed = try #require(TestHelpers.attributedString(fromHTML: html))
+		let frame = try #require(Self.layOut(attributed, width: 393))
+		#expect(frame._dtTableFrameCount == 1)
+		// equal widths keep the left / top border, so every cell right of or below another
+		// (8 of the 9) loses at least one edge
+		#expect(frame._dtSuppressedBorderBlockCount >= 8)
+	}
+
 	// MARK: - Helpers
 
 	/// Lays out the whole string at `width` with unknown height, the way a self-sizing text view asks.
