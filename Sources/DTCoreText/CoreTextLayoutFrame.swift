@@ -42,11 +42,15 @@ private func _dtParagraphStyleOrDefault(in string: NSAttributedString, at index:
   return CTParagraphStyleCreate(nil, 0)
 }
 
-/// Upper bounds for table cell geometry. Browsers clamp `colspan` to 1000 and `rowspan`
-/// to 65534; beyond that (or with negative / zero values from the public initializer or
-/// NSCoding) the table grid cannot be built safely and the content is laid out as text.
-private let _dtMaxTableColumns = 1000
-private let _dtMaxTableRows = 65534
+/// Upper bounds for table cell geometry (start + span), so a cell can index the per-column and
+/// per-row arrays without overflow or a huge allocation. The builder clamps each span like
+/// browsers do (colspan ≤ 1000, rowspan ≤ 65534), so a cell can still start past column 0 with
+/// span 1000; these bounds sit well above anything the builder produces (IOS-5157: a 1000 total
+/// turned `<td>A</td><td colspan="5000">B</td>` into plain text). Only negative / zero values
+/// (public initializer, NSCoding) or absurd totals fall back to text. The rows × columns
+/// collapsed-border grid has its own 250 000-entry cap below.
+private let _dtMaxTableColumns = 100_000
+private let _dtMaxTableRows = 200_000
 
 /// Whether the cell's row/column geometry can be used to index the table grid.
 private func _dtIsUsableCellGeometry(_ cell: TextTableBlock) -> Bool {
