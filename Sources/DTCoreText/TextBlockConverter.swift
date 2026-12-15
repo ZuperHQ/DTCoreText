@@ -18,11 +18,27 @@
 
 #if (canImport(AppKit) && !targetEnvironment(macCatalyst)) || (canImport(UIKit) && compiler(>=6.4))
 
-  /// `numericCast` that returns nil instead of trapping when the value does not fit the
-  /// destination (e.g. `Layer.padding` = -1 into an unsigned raw type on another SDK).
-  private func dtExactCast<T: BinaryInteger, U: BinaryInteger>(_ value: T) -> U? {
-    return U(exactly: value)
+  /// The `E` case with raw value `value`, or nil when the value does not fit `E`'s raw type
+  /// (e.g. `Layer.padding` = -1 into an unsigned raw type on another SDK) or names no case.
+  /// `numericCast` would trap instead. The target type is passed explicitly: Swift 6.4 can't
+  /// infer it through `flatMap { E(rawValue: $0) }` for the imported NS enums.
+  private func dtEnum<E: RawRepresentable, T: BinaryInteger>(_ value: T, as _: E.Type) -> E?
+  where E.RawValue: BinaryInteger {
+    return E.RawValue(exactly: value).flatMap { E(rawValue: $0) }
   }
+
+  // Fallbacks when a DT value has no system case. The system enums are named differently per
+  // platform: AppKit `.automaticLayoutAlgorithm` / `.absoluteValueType` / `.topAlignment`,
+  // UIKit (iOS 27) `.automatic` / `.absolute` / `.top`.
+  #if canImport(AppKit) && !targetEnvironment(macCatalyst)
+    private let dtNSDefaultLayoutAlgorithm = NSTextTable.LayoutAlgorithm.automaticLayoutAlgorithm
+    private let dtNSDefaultValueType = NSTextBlock.ValueType.absoluteValueType
+    private let dtNSDefaultVerticalAlignment = NSTextBlock.VerticalAlignment.topAlignment
+  #else
+    private let dtNSDefaultLayoutAlgorithm = NSTextTable.LayoutAlgorithm.automatic
+    private let dtNSDefaultValueType = NSTextBlock.ValueType.absolute
+    private let dtNSDefaultVerticalAlignment = NSTextBlock.VerticalAlignment.top
+  #endif
 
   /// Converts between the DT text block model classes and their system counterparts.
   ///
@@ -98,9 +114,7 @@
       // raw values are identical by design; numericCast bridges the differing
       // signedness of the imported enums across SDK versions
       result.layoutAlgorithm =
-        dtExactCast(table.layoutAlgorithm.rawValue).flatMap {
-          NSTextTable.LayoutAlgorithm(rawValue: $0)
-        } ?? .automaticLayoutAlgorithm
+        dtEnum(table.layoutAlgorithm.rawValue, as: NSTextTable.LayoutAlgorithm.self) ?? dtNSDefaultLayoutAlgorithm
       result.collapsesBorders = table.collapsesBorders
       result.hidesEmptyCells = table.hidesEmptyCells
 
@@ -157,9 +171,7 @@
       let result = TextTable()
       result.numberOfColumns = nsTable.numberOfColumns
       result.layoutAlgorithm =
-        dtExactCast(nsTable.layoutAlgorithm.rawValue).flatMap {
-          TextTable.LayoutAlgorithm(rawValue: $0)
-        } ?? .automaticLayoutAlgorithm
+        dtEnum(nsTable.layoutAlgorithm.rawValue, as: TextTable.LayoutAlgorithm.self) ?? .automaticLayoutAlgorithm
       result.collapsesBorders = nsTable.collapsesBorders
       result.hidesEmptyCells = nsTable.hidesEmptyCells
 
@@ -257,27 +269,21 @@
     private static func copyProperties(from block: TextBlock, to nsBlock: NSTextBlock) {
       for dimension in allDimensions {
         guard
-          let nsDimension = dtExactCast(dimension.rawValue).flatMap({
-            NSTextBlock.Dimension(rawValue: $0)
-          })
+          let nsDimension = dtEnum(dimension.rawValue, as: NSTextBlock.Dimension.self)
         else { continue }
         let nsType =
-          dtExactCast(block.valueType(for: dimension).rawValue).flatMap {
-            NSTextBlock.ValueType(rawValue: $0)
-          } ?? .absoluteValueType
+          dtEnum(block.valueType(for: dimension).rawValue, as: NSTextBlock.ValueType.self) ?? dtNSDefaultValueType
         nsBlock.setValue(block.value(for: dimension), type: nsType, for: nsDimension)
       }
 
       for layer in allLayers {
         guard
-          let nsLayer = dtExactCast(layer.rawValue).flatMap({ NSTextBlock.Layer(rawValue: $0) })
+          let nsLayer = dtEnum(layer.rawValue, as: NSTextBlock.Layer.self)
         else { continue }
 
         for edge in allEdges {
           let nsType =
-            dtExactCast(block.widthValueType(for: layer, edge: edge).rawValue).flatMap {
-              NSTextBlock.ValueType(rawValue: $0)
-            } ?? .absoluteValueType
+            dtEnum(block.widthValueType(for: layer, edge: edge).rawValue, as: NSTextBlock.ValueType.self) ?? dtNSDefaultValueType
           nsBlock.dt_setWidth(
             block.width(for: layer, edge: edge), type: nsType, for: nsLayer, edge: edge)
         }
@@ -289,35 +295,27 @@
 
       nsBlock.backgroundColor = block.backgroundColor
       nsBlock.verticalAlignment =
-        dtExactCast(block.verticalAlignment.rawValue).flatMap {
-          NSTextBlock.VerticalAlignment(rawValue: $0)
-        } ?? .topAlignment
+        dtEnum(block.verticalAlignment.rawValue, as: NSTextBlock.VerticalAlignment.self) ?? dtNSDefaultVerticalAlignment
     }
 
     private static func copyProperties(from nsBlock: NSTextBlock, to block: TextBlock) {
       for dimension in allDimensions {
         guard
-          let nsDimension = dtExactCast(dimension.rawValue).flatMap({
-            NSTextBlock.Dimension(rawValue: $0)
-          })
+          let nsDimension = dtEnum(dimension.rawValue, as: NSTextBlock.Dimension.self)
         else { continue }
         let type =
-          dtExactCast(nsBlock.valueType(for: nsDimension).rawValue).flatMap {
-            TextBlock.ValueType(rawValue: $0)
-          } ?? .absoluteValueType
+          dtEnum(nsBlock.valueType(for: nsDimension).rawValue, as: TextBlock.ValueType.self) ?? .absoluteValueType
         block.setValue(nsBlock.value(for: nsDimension), type: type, for: dimension)
       }
 
       for layer in allLayers {
         guard
-          let nsLayer = dtExactCast(layer.rawValue).flatMap({ NSTextBlock.Layer(rawValue: $0) })
+          let nsLayer = dtEnum(layer.rawValue, as: NSTextBlock.Layer.self)
         else { continue }
 
         for edge in allEdges {
           let type =
-            dtExactCast(nsBlock.dt_widthValueType(for: nsLayer, edge: edge).rawValue).flatMap {
-              TextBlock.ValueType(rawValue: $0)
-            } ?? .absoluteValueType
+            dtEnum(nsBlock.dt_widthValueType(for: nsLayer, edge: edge).rawValue, as: TextBlock.ValueType.self) ?? .absoluteValueType
           block.setWidth(nsBlock.dt_width(for: nsLayer, edge: edge), type: type, for: layer, edge: edge)
         }
       }
@@ -328,9 +326,7 @@
 
       block.backgroundColor = nsBlock.backgroundColor
       block.verticalAlignment =
-        dtExactCast(nsBlock.verticalAlignment.rawValue).flatMap {
-          TextBlock.VerticalAlignment(rawValue: $0)
-        } ?? .topAlignment
+        dtEnum(nsBlock.verticalAlignment.rawValue, as: TextBlock.VerticalAlignment.self) ?? .topAlignment
     }
   }
 
